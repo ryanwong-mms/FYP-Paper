@@ -51,7 +51,7 @@ Public FS datasets from European teams enable transfer learning, though cone app
 
 \textbf{Objectives:}
 \begin{enumerate}
-\item Research, implement, and justify calibration, data preparation, model training, and fusion approaches suitable for the M25 perception stack.
+\item Research, implement, and justify calibration, data preparation, model training, and fusion approaches suitable for the M25/M26 perception stack.
 \item Train and compare CNN and transformer detectors on FS-specific datasets (MMS and public sources).
 \item Integrate camera--LiDAR fusion into the existing C++/ROS\,2 pipeline and evaluate detection quality and runtime on target hardware (NVIDIA Jetson Orin).
 \end{enumerate}
@@ -66,20 +66,63 @@ MMS Pipeline~2 runs on ROS\,2 with C++ nodes. The perception module must consume
 
 \begin{figure}[!t]
 \centering
-\fbox{\parbox{0.92\columnwidth}{\centering\vspace{0.8em}
-\textbf{Camera} $\rightarrow$ \textbf{Object detection} $\rightarrow$ \textbf{2D boxes + colour}\\[0.4em]
-\textbf{LiDAR} $\rightarrow$ \textbf{Clustering} $\rightarrow$ \textbf{3D cone candidates}\\[0.4em]
-$\downarrow$ \hspace{2em} \textbf{Calibration} \hspace{2em} $\downarrow$\\[0.4em]
-\textbf{Sensor fusion} $\rightarrow$ \textbf{Fused cone outputs} $\rightarrow$ \textbf{SLAM / planning}
-\vspace{0.8em}}}
-\caption{Planned camera--LiDAR perception pipeline for M25 (conceptual).}
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+    font=\scriptsize,
+    node distance=0.55cm and 0.65cm,
+    block/.style={
+        draw,
+        rounded corners,
+        align=center,
+        minimum width=2.05cm,
+        minimum height=0.60cm
+    },
+    fuse/.style={
+        draw,
+        diamond,
+        aspect=2.1,
+        align=center,
+        inner sep=1pt,
+        minimum width=1.35cm,
+        minimum height=0.75cm
+    },
+    arrow/.style={-{Latex[length=2mm]}, thick}
+]
+
+\node[block] (cam) {Stereo Camera\\ image + point cloud};
+\node[block, right=of cam] (det) {YOLO\\detector};
+\node[block, right=of det] (boxes) {2D boxes\\+ colour};
+
+\node[block, below=0.85cm of cam] (lidar) {LiDAR\\point cloud};
+\node[block, right=of lidar] (cluster) {Clustering\\+ Filtering};
+\node[block, right=of cluster] (candidates) {3D cone\\candidates};
+
+\node[fuse, right=0.95cm of candidates] (fusion) {Fusion};
+\node[block, right=0.95cm of fusion] (out) {Fused cones\\to SLAM};
+
+\node[block, below=0.75cm of candidates] (calib) {Intrinsic + extrinsic\\calibration};
+
+\draw[arrow] (cam) -- (det);
+\draw[arrow] (det) -- (boxes);
+
+\draw[arrow] (lidar) -- (cluster);
+\draw[arrow] (cluster) -- (candidates);
+
+\draw[arrow] (boxes.east) -| (fusion.north);
+\draw[arrow] (candidates) -- (fusion);
+\draw[arrow] (calib.east) -| (fusion.south);
+\draw[arrow] (fusion) -- (out);
+
+\end{tikzpicture}%
+}
+\caption{Planned camera--LiDAR perception pipeline for the M25/M26 autonomous platform.}
 \label{fig:pipeline}
 \end{figure}
 
 \subsection{Middleware, Compute Stack and Throughput}
 The choice of ROS\,2 distribution is coupled to the host operating system: Humble Hawksbill targets Ubuntu 22.04 LTS, while Jazzy Jalisco targets Ubuntu 24.04 LTS, with later non-LTS releases continuing the cadence~\cite{ros2_paper}. Our development environment runs an Ubuntu 24.04 Docker image on the Jetson Orin, which constrains the supporting libraries---notably NVIDIA's Isaac ROS suite, which we previously ran natively on Ubuntu 22.04 with Humble but is not yet supported on the 24.04 base image we now target. Re-establishing this compatibility, and choosing between remaining on Humble in a 22.04 container or porting accelerated nodes to a 24.04/Jazzy stack, is scheduled for investigation over the upcoming research break and the following semester.
 
-A second deployment concern is on-device data movement. The default DDS-based ROS\,2 transport serialises and copies messages between nodes, so co-locating GPU-bound producers (camera capture, neural inference) with GPU-bound consumers (LiDAR projection, fusion) on the same Orin can otherwise incur repeated GPU video memory (VRAM)~$\leftrightarrow$~host RAM transfers that erode the perception budget. Isaac ROS Nitros addresses this with type-adapted, intra-process zero-copy communication that keeps tensors resident in GPU memory across node boundaries~\cite{isaac_ros_nitros}; we adopt it for image-heavy stages and plan to extend the same shared-memory pattern to the LiDAR projection and clustering paths, so that fused detections can be produced without unnecessary device--host round-trips.
+A second deployment concern is on-device data movement. The default DDS-based ROS\,2 transport serialises and copies messages between nodes, so co-locating GPU-bound producers (camera capture, neural inference) with GPU-bound consumers (LiDAR projection, fusion) on the same Orin can otherwise incur repeated GPU video memory (VRAM)~$\leftrightarrow$~host RAM transfers that erode the perception budget. Isaac ROS Nitros addresses this with type-adapted, intra-process zero-copy communication that keeps tensors resident in GPU memory across compatible node boundaries~\cite{isaac_ros_nitros}; we adopt it for image-heavy stages and will investigate whether a similar shared-memory pattern can reduce copy overhead in the LiDAR projection and fusion paths.
 
 \subsection{Data Collection and Preparation}
 Stereo imagery is captured with the team stereo camera; LiDAR data are recorded synchronously in ROS\,2 bags during controlled test sessions. Frames are extracted at intervals that limit near-duplicate samples (approximately 1--2\,s when walking, faster when on-vehicle). Annotations use Roboflow with SAM-assisted labelling~\cite{sam} and human verification for blue and yellow cone classes.
@@ -137,7 +180,7 @@ Inference (min--max) & 2.6--20.0 & 20.9--40.0 \\
 European-dataset-trained YOLOv8 and YOLO26 models detect the majority of cones in sample frames; YOLO26s averaged approximately 53\,ms per inference on ONNX CPU prior to TensorRT optimisation. RT-DETR and RF-DETR training are in progress; RF-DETR nano has been trained but not yet validated on-vehicle. Indoor tests at ${\sim}$5\,m revealed domain shift (artificial lighting, background), motivating further MMS collection and fine-tuning.
 
 \subsection{Sensor Fusion and Integration}
-Two-dimensional fusion has been prototyped: LiDAR clusters are projected onto the image plane and matched to YOLO bounding boxes. Initial runs identified calibration and distortion handling as limiting factors---misalignment reduces association quality and leaves false positives from LiDAR-only clusters. More push tests, followed by on-car testing, are planned to validate fusion on the M25/M26 platform. The perception node already supports TensorRT-capable inference paths as well as ONNX inference in C++; camera nodes use Isaac ROS Nitros to mitigate ROS\,2 transport overhead for large image messages (reported 5--7$\times$ improvement over standard publishing in prior tests). Bring-up of the combined LiDAR-and-camera graph also surfaced a transport-level bottleneck: the LiDAR sensor produces data at 100\,Hz, but the current pipeline batches 10 frames before publishing, giving an effective 10\,Hz LiDAR update rate; this rate can degrade further when the stereo camera publishes alongside it. This is consistent with the serialisation and host-side copy overhead discussed in Section~\ref{sec:methodology}, and motivates moving the image-processing, projection, and fusion stages toward an Isaac ROS Nitros-based pipeline, where large image and tensor messages can remain in GPU memory between compatible nodes instead of being repeatedly copied through host memory.upcoming research break.
+Two-dimensional fusion has been prototyped: LiDAR clusters are projected onto the image plane and matched to YOLO bounding boxes. Initial runs identified calibration and distortion handling as limiting factors---misalignment reduces association quality and leaves false positives from LiDAR-only clusters. More push tests, followed by on-car testing, are planned to validate fusion on the M25/M26 platform. The perception node already supports TensorRT-capable inference paths as well as ONNX inference in C++; camera nodes use Isaac ROS Nitros to mitigate ROS\,2 transport overhead for large image messages (reported 5--7$\times$ improvement over standard publishing in prior tests). Bring-up of the combined LiDAR-and-camera graph also surfaced a transport-level bottleneck: the LiDAR sensor produces data at 100\,Hz, but the current pipeline batches 10 frames before publishing, giving an effective 10\,Hz LiDAR update rate; this rate can degrade further when the stereo camera publishes alongside it. This is consistent with the serialisation and host-side copy overhead discussed in Section~\ref{sec:methodology}, and motivates moving the image-processing, projection, and fusion stages toward an Isaac ROS Nitros-based pipeline, where large image and tensor messages can remain in GPU memory between compatible nodes instead of being repeatedly copied through host memory.
 
 \subsection{Anticipated Outcomes}
 By project completion we expect: (i)~quantified false-positive reduction versus LiDAR-only baselines on recorded and live sequences; (ii)~stable colour classification at 20--30\,m after fine-tuning and calibration refinement; (iii)~fusion and detection within the 100\,ms budget using TensorRT; and (iv)~release of a documented MMS dataset with aligned LiDAR for the FS community.
