@@ -27,7 +27,7 @@ Clayton, VIC 3800, Australia
 \maketitle
 
 \begin{abstract}
-Autonomous Formula Student vehicles must perceive coloured track cones reliably to support simultaneous localisation and mapping (SLAM) and motion planning. Monash Motorsport's current perception stack uses LiDAR clustering alone, which provides three-dimensional position estimates but cannot classify cone colour and is prone to false positives on small or distant cones. This project develops a camera--LiDAR fusion pipeline integrated into the team's ROS\,2 software stack to improve cone detection fidelity and supply colour labels required for track identification. The approach combines convolutional and transformer-based object detectors trained on Formula Student-specific imagery, extrinsic and intrinsic camera--LiDAR calibration, and both early (projection-based) and late (object-level) fusion strategies. A dedicated dataset is being curated from on-track recordings and public European datasets, with complementary LiDAR data to support multimodal training and evaluation. Initial work has established real-time inference using YOLO26 on embedded hardware, benchmarked TensorRT against ONNX runtimes, and implemented two-dimensional fusion by projecting LiDAR points onto camera detections. Anticipated outcomes include reduced false-positive rates, robust blue and yellow cone classification at ranges of 20--30\,m, and end-to-end latency within the team's 100\,ms perception budget.
+Autonomous Formula Student vehicles must perceive coloured track cones reliably to support simultaneous localisation and mapping (SLAM) and motion planning. Monash Motorsport's current perception stack relies on LiDAR filtering and clustering algorithms, which yield three-dimensional positions but cannot classify cone colour and produce false positives on small or distant targets. This project develops a camera--LiDAR fusion pipeline for the team's ROS\,2 stack to improve detection fidelity and supply the colour labels required for track identification. The approach combines CNN and transformer-based object detectors trained on Formula Student imagery, camera--LiDAR calibration, and both early (projection-based) and late (object-level) fusion. Initial work has benchmarked YOLO26 on the Jetson Orin, contrasted TensorRT against ONNX runtimes, and prototyped two-dimensional fusion. Anticipated outcomes include reduced false-positive rates, reliable blue/yellow classification at 20--30\,m, and end-to-end latency within the team's 100\,ms perception budget.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -37,32 +37,28 @@ Autonomous driving, camera--LiDAR fusion, object detection, Formula Student, ROS
 \section{Introduction}
 \label{sec:introduction}
 
-\IEEEPARstart{A}{utonomous} Formula Student (FS) competitions require student-built race cars to navigate dynamic tracks delimited by coloured cones~\cite{fsrules}. Perception is the first stage of the autonomy stack: the vehicle must detect cones, estimate their positions, and distinguish left (blue) from right (yellow) boundaries before state estimation, SLAM, and motion planning can operate safely~\cite{amz_perception}. Monash Motorsport (MMS) competes in both electric and driverless categories; the M25/M26 autonomous platform targets improved perception over prior LiDAR-only solutions.
+\IEEEPARstart{A}{utonomous} Formula Student (FS) competitions require student-built race cars to navigate dynamic tracks delimited by coloured cones~\cite{fsrules}. Perception is the first stage of the autonomy stack: the vehicle must detect cones, estimate their positions, and distinguish left (blue) from right (yellow) boundaries before state estimation, SLAM, and motion planning can operate safely~\cite{amz_perception}. Monash Motorsport (MMS) competes in both electric and driverless categories. The M25/M26 platform---MMS's 25th and 26th car iterations, both fully electric---targets improved perception over the team's prior LiDAR-only solution.
 
 \subsection{Background and Related Work}
-LiDAR-based clustering remains a common baseline in FS perception because it yields metric three-dimensional (3D) positions without requiring appearance models~\cite{mms_lidar}. However, geometric clustering cannot assign cone colour, is sensitive to range and occlusion, and may produce false positives on non-cone objects. Camera-based detectors address colour and appearance but lack direct depth unless combined with stereo or an additional range sensor.
+LiDAR-based filtering and clustering remains a common baseline in FS perception because it yields metric 3D positions without requiring appearance models~\cite{mms_lidar}. However, it cannot assign cone colour, is sensitive to range and occlusion, and produces false positives on non-cone objects. Camera detectors address colour and appearance but lack direct depth unless combined with stereo or a range sensor.
 
-Recent FS and research teams employ convolutional neural network (CNN) detectors such as YOLO variants for cone classification~\cite{yolo,amz_yolo}, while transformer architectures (e.g., RT-DETR, RF-DETR) offer improved global context at higher compute cost~\cite{rtdetr}. Sensor fusion literature distinguishes \emph{early fusion}, which associates measurements in a shared image plane (e.g., by projecting LiDAR points onto the camera)~\cite{thinkautonomous}, from \emph{late fusion}, which combines independent 3D object hypotheses from each modality~\cite{late_fusion}. Accurate fusion depends on joint intrinsic and extrinsic calibration; automatic methods using line and plane correspondences~\cite{lidar_cam_calib} and multi-camera odometry frameworks such as CamOdoCal~\cite{camodocal} are relevant to our rig. Hartley and Zisserman~\cite{hartley2004} provide foundational treatment of multi-view geometry and lens distortion, which we use for camera projection, rectification, and, if required, future rolling-shutter correction.
+FS teams typically use CNN detectors such as YOLO variants and two-stage models like Faster R-CNN~\cite{yolo,amz_yolo,faster_rcnn}; transformer architectures---RT-DETR (Real-Time Detection Transformer) and RF-DETR (Roboflow Detection Transformer)---offer improved global context at higher compute cost~\cite{rtdetr}. Sensor fusion literature distinguishes \emph{early fusion} (LiDAR projected into the image plane) from \emph{late fusion} (independent 3D hypotheses combined in world space). Accurate fusion depends on joint intrinsic--extrinsic calibration; line/plane correspondence methods~\cite{lidar_cam_calib} and CamOdoCal-style multi-camera/odometry rigs~\cite{camodocal} are directly relevant. Hartley and Zisserman~\cite{hartley2004} provide the multi-view geometry foundations we use for projection and rectification.
 
-Public FS datasets from European teams enable transfer learning, though cone appearance and regulations differ from Australian events. A project contribution is therefore twofold: a curated MMS dataset with matched LiDAR recordings, and systematic comparison of detectors and fusion strategies under FS deployment constraints.
+Public European FS datasets enable transfer learning, and early testing on our rig confirms that models trained on European cones detect Australian MMS cones reliably---so a separate large-scale Australian dataset is not required. Our contribution is therefore (i) a targeted MMS augmentation set with matched LiDAR recordings, and (ii) a systematic comparison of detectors and fusion strategies under FS deployment constraints.
 
 \subsection{Problem Statement and Objectives}
 \textbf{Problem statement:} How can camera and LiDAR perception be fused in a real-time ROS\,2 pipeline to reduce false-positive cone detections, provide reliable blue/yellow classification at competition-relevant ranges, and meet MMS latency requirements?
 
-\textbf{Objectives:}
-\begin{enumerate}
-\item Research, implement, and justify calibration, data preparation, model training, and fusion approaches suitable for the M25/M26 perception stack.
-\item Train and compare CNN and transformer detectors on FS-specific datasets (MMS and public sources).
-\item Integrate camera--LiDAR fusion into the existing C++/ROS\,2 pipeline and evaluate detection quality and runtime on target hardware (NVIDIA Jetson Orin).
-\end{enumerate}
-
-\textbf{Anticipated results} include camera-based cone detections with colour labels, a documented MMS camera dataset, measurable reduction in LiDAR-only false positives after fusion, and colour classification out to approximately 20--30\,m.
+\textbf{Objectives:} (i)~select calibration, data, model, and fusion approaches for the M25/M26 stack; (ii)~train and compare CNN and transformer detectors on FS-specific data (MMS and European FSOCO); (iii)~integrate camera--LiDAR fusion into the C++/ROS\,2 pipeline and evaluate detection quality and runtime on the NVIDIA Jetson Orin.
 
 \section{Methodology}
 \label{sec:methodology}
 
 \subsection{System Context}
-MMS Pipeline~2 runs on ROS\,2 with C++ nodes. The perception module must consume raw LiDAR point clouds and stereo camera images and output cone detections faster than downstream SLAM; the current LiDAR-only stack operates at approximately 11\,ms, with a project budget under 100\,ms end-to-end. Fig.~\ref{fig:pipeline} summarises the planned perception flow.
+MMS Pipeline~2 runs on ROS\,2 with C++ nodes. The perception module consumes raw LiDAR point clouds and stereo camera images and must output cone detections faster than downstream SLAM; the current LiDAR-only stack runs at ${\sim}$11\,ms, with a project budget under 100\,ms end-to-end. Fig.~\ref{fig:pipeline} summarises the planned perception flow: the stereo camera and LiDAR feed parallel detection branches, calibration ties their reference frames together, and a fusion stage emits classified cones to SLAM.
+
+\subsection{Sensor Hardware}
+The perception rig uses inherited team hardware: a Livox HAP solid-state LiDAR~\cite{livox_hap} and a Stereolabs ZED~1 stereo camera~\cite{zed1}. The HAP is automotive-grade with a $120^{\circ}{\times}25^{\circ}$ field of view, ${\sim}$150\,m range, and 100\,Hz internal sampling currently published downstream at 10\,Hz. The ZED~1 supplies synchronised stereo imagery at 720p/60\,fps with an integrated stereo depth channel that complements the LiDAR for late-fusion experiments. Alternatives such as the Basler Ace acA3800-10gc (10\,MP global-shutter monocular)~\cite{basler_ace} and the Bosch Stereo Video Camera (OEM-only supply)~\cite{bosch_stereo} were considered but not adopted: the ZED~1 is team-owned and keeps stereo depth in the loop without additional procurement.
 
 \begin{figure}[!t]
 \centering
@@ -119,46 +115,52 @@ MMS Pipeline~2 runs on ROS\,2 with C++ nodes. The perception module must consume
 \label{fig:pipeline}
 \end{figure}
 
-\subsection{Middleware, Compute Stack and Throughput}
-The choice of ROS\,2 distribution is coupled to the host operating system: Humble Hawksbill targets Ubuntu 22.04 LTS, while Jazzy Jalisco targets Ubuntu 24.04 LTS, with later non-LTS releases continuing the cadence~\cite{ros2_paper}. Our development environment runs an Ubuntu 24.04 Docker image on the Jetson Orin, which constrains the supporting libraries---notably NVIDIA's Isaac ROS suite, which we previously ran natively on Ubuntu 22.04 with Humble but is not yet supported on the 24.04 base image we now target. Re-establishing this compatibility, and choosing between remaining on Humble in a 22.04 container or porting accelerated nodes to a 24.04/Jazzy stack, is scheduled for investigation over the upcoming research break and the following semester.
-
-A second deployment concern is on-device data movement. The default DDS-based ROS\,2 transport serialises and copies messages between nodes, so co-locating GPU-bound producers (camera capture, neural inference) with GPU-bound consumers (LiDAR projection, fusion) on the same Orin can otherwise incur repeated GPU video memory (VRAM)~$\leftrightarrow$~host RAM transfers that erode the perception budget. Isaac ROS Nitros addresses this with type-adapted, intra-process zero-copy communication that keeps tensors resident in GPU memory across compatible node boundaries~\cite{isaac_ros_nitros}; we adopt it for image-heavy stages and will investigate whether a similar shared-memory pattern can reduce copy overhead in the LiDAR projection and fusion paths.
-
 \subsection{Data Collection and Preparation}
-Stereo imagery is captured with the team stereo camera; LiDAR data are recorded synchronously in ROS\,2 bags during controlled test sessions. Frames are extracted at intervals that limit near-duplicate samples (approximately 1--2\,s when walking, faster when on-vehicle). Annotations use Roboflow with SAM-assisted labelling~\cite{sam} and human verification for blue and yellow cone classes.
+The primary training source is the publicly hosted FSOCO European cone dataset~\cite{fsoco}, augmented with MMS-collected imagery. Data are captured during both walking calibration runs and full driver-in-cockpit stints (Fig.~\ref{fig:driven_frame}); stereo images and LiDAR are recorded synchronously in ROS\,2 bags. Frames are extracted at intervals that limit near-duplicate samples (${\sim}$1--2\,s walking, faster when driven). Annotation uses Roboflow with SAM-assisted labelling~\cite{sam} and human verification for blue and yellow cone classes.
 
-To scale annotation as more on-track data are collected, we operate a semi-automatic, model-in-the-loop pipeline: the current best detector pseudo-labels newly recorded frames, a human reviewer corrects or rejects the proposals (concentrating effort on low-confidence or geometrically ambiguous predictions), and the verified labels are folded back into the next training round. This active-learning-style cycle~\cite{active_learning} reduces per-frame annotation cost as model quality improves and biases new labels toward genuinely informative samples such as occluded, distant, or glare-affected cones.
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\columnwidth]{./resources/2026_05_02_stint_18_driven_frame.png}
+\caption{Sample frame from a driver-in-cockpit stint (M25, 2~May 2026). Auto-generated bounding boxes are reviewed and corrected via the semi-automatic labelling loop before fold-back into training.}
+\label{fig:driven_frame}
+\end{figure}
 
-Training splits combine MMS recordings (${\sim}$2\,k base frames, expanded to ${\sim}$8\,k with augmentation) with merged European FS imagery (640$\times$640 input, standard augmentations: blur, brightness, exposure). At least one additional public dataset will be included for cross-domain evaluation, as advised by supervisors. Matched LiDAR streams are retained to enable future 3D multimodal models.
+A semi-automatic, model-in-the-loop pipeline scales annotation as data accumulate: the current best detector pseudo-labels new frames, a reviewer corrects low-confidence or ambiguous predictions, and verified labels are folded into the next training round~\cite{active_learning}. The loop concentrates reviewer effort on the most informative cases---occluded, distant, or glare-affected cones---and steadily reduces per-frame labelling cost as detector quality improves. Training splits combine MMS recordings (${\sim}$2\,k base frames, ${\sim}$8\,k with augmentation) with FSOCO imagery at 640$\times$640 input; standard photometric and geometric augmentations (blur, brightness, exposure, horizontal flip) are applied. Matched LiDAR streams are retained for future 3D multimodal models.
 
 \subsection{Object Detection}
-Two families of detectors will be compared:
+Four detector families are compared:
 \begin{itemize}
-\item \textbf{CNN detectors} (YOLOv8, YOLO26 via Ultralytics): lightweight, suitable for smaller datasets and embedded inference.
-\item \textbf{Transformer detectors} (RT-DETR, RF-DETR): higher capacity; evaluated for accuracy versus latency trade-offs.
-\item \textbf{Custom lightweight CNN:} rather than building every layer from scratch, we plan to adapt an efficient backbone such as MobileNet~\cite{mobilenet} and attach a small cone-specific detection head. This keeps the design realistic for the available dataset size while still allowing us to reduce channel width, remove unnecessary COCO-class capacity, and compare a controlled lightweight baseline against Ultralytics and transformer detectors.
+\item \textbf{One-stage CNNs} (YOLOv8, YOLO26): anchor-free designs well suited to embedded inference and the dominant choice in prior FS stacks~\cite{amz_yolo}.
+\item \textbf{Two-stage CNN} (Faster R-CNN~\cite{faster_rcnn}): region-proposal baseline; more accurate but slower than one-stage detectors.
+\item \textbf{Transformer detectors} (RT-DETR, RF-DETR): set-prediction architectures with improved global context at higher compute cost~\cite{rtdetr}.
+\item \textbf{Custom lightweight CNN:} a MobileNet backbone~\cite{mobilenet} with a small cone-specific head as a controlled baseline that strips unused COCO-class capacity.
 \end{itemize}
-Models are exported to ONNX for CPU inference on the Orin and to TensorRT where supported (AArch64 GPU ONNX limitations noted in development). Selection criteria include mean average precision on held-out MMS and European validation sets, inference time, and robustness under motion blur, glare, and occlusion. Where TensorRT export is stable, YOLO model sizes such as nano, small, and medium will be benchmarked to select the largest model that remains within the real-time perception budget; if larger variants exceed the budget, the smaller TensorRT-optimised detector will be preferred for on-car deployment. Training strategies include pre-training on European data and fine-tuning on Australian cones, as well as MMS-only training for domain-gap analysis.
+Models are exported to ONNX for CPU inference on the Orin and to TensorRT where supported. Selection criteria include mAP on held-out MMS and FSOCO validation sets, inference time, and robustness under motion blur, glare, and occlusion. YOLO nano/small/medium variants are benchmarked to select the largest model that fits the real-time budget. Training strategies include FSOCO-only, FSOCO pre-training with MMS fine-tuning, and MMS-only for domain-gap analysis.
 
 \subsection{Calibration}
-Fusion requires accurate intrinsic parameters (focal length, principal point, distortion) and the rigid-body extrinsic transform between the camera and LiDAR frames.
+Fusion requires accurate camera intrinsics (focal length, principal point, distortion) and the rigid-body extrinsic transform between the camera and LiDAR.
 
-\emph{Intrinsic calibration.} Camera intrinsics and lens distortion are recovered using Zhang's planar pattern method~\cite{zhang_calib}: a printed checkerboard is presented at varied poses, corner correspondences are detected, and the projection model (including radial and tangential distortion to second order) is solved via OpenCV's \texttt{calibrateCamera} routine with MATLAB Camera Calibrator retained as a useful future cross-check rather than a required part of the current workflow. The resulting distortion coefficients feed the rectification model from Hartley and Zisserman~\cite{hartley2004}.
+\emph{Intrinsic calibration} uses Zhang's planar pattern method~\cite{zhang_calib}: a checkerboard at varied poses is solved through OpenCV's \texttt{calibrateCamera} with radial and tangential distortion to second order; the result feeds the Hartley--Zisserman rectification model~\cite{hartley2004}.
 
-\emph{Extrinsic camera--LiDAR calibration.} Three complementary approaches are under evaluation. \emph{(i)~Target-based:} a chequered planar target is observed simultaneously by camera and LiDAR; the plane is fitted to LiDAR returns and the camera-frame plane is reconstructed from the detected board pose, yielding the 6-DOF transform by point-to-plane minimisation across multiple views (a direct extension of Zhang's method into the cross-modal setting). Combining line and plane correspondences from a single chequerboard pose, as proposed by Zhou et al.~\cite{lidar_cam_calib}, reduces the multi-pose burden of plane-only methods and is the basis of our target-based pipeline. \emph{(ii)~Feature-based:} for re-calibration during testing events when staging a chequered target trackside is impractical, natural line and plane correspondences in the scene are matched between modalities following the same line/plane formulation~\cite{lidar_cam_calib}. \emph{(iii)~Targetless / motion-based:} CamOdoCal-style joint intrinsic--extrinsic estimation~\cite{camodocal} driven by recorded ego-motion is used to refine an initial guess online. Calibration quality is evaluated quantitatively by the reprojection error of LiDAR-derived cone centroids in the image plane and by their alignment with detector bounding-box centres on held-out frames. Rolling-shutter timing offsets, if present on the final camera hardware, and stereo-depth bias remain residual error sources for early fusion.
+\emph{Extrinsic camera--LiDAR calibration.} Three complementary approaches are under evaluation. \emph{(i)~Target-based:} a chequered planar target is observed simultaneously by both sensors and the 6-DOF transform is recovered by point-to-plane minimisation, combining line and plane correspondences from each pose as proposed by Zhou et al.~\cite{lidar_cam_calib} to reduce the multi-pose burden. \emph{(ii)~Feature-based:} natural line/plane correspondences in the scene are matched between modalities for trackside re-calibration where staging a target is impractical~\cite{lidar_cam_calib}. \emph{(iii)~Targetless/motion-based:} CamOdoCal-style joint estimation~\cite{camodocal} refines an initial guess from recorded ego-motion. Quality is evaluated by the reprojection error of LiDAR-derived cone centroids against detector bounding-box centres on held-out frames. Rolling-shutter timing offsets and stereo-depth bias remain residual error sources.
 
 \subsection{Sensor Fusion}
-\textbf{Early (2D) fusion}---currently implemented---projects LiDAR points into the image via the calibrated pinhole model and associates LiDAR clusters with detector bounding boxes. For each LiDAR cluster, the centroid and/or visible points are transformed into the camera frame, projected into pixel coordinates, and tested against candidate bounding boxes. A match increases confidence that the detection is a physical cone, while unmatched LiDAR clusters can be down-weighted as likely false positives and unmatched camera detections can be retained with lower confidence. This approach is computationally inexpensive but inherits camera range limits and calibration error.
+\textbf{Early (2D) fusion}---currently implemented---projects LiDAR points into the image via the calibrated pinhole model and associates clusters with detector bounding boxes. For each LiDAR cluster the centroid and visible points are transformed into the camera frame, projected into pixel coordinates, and tested against candidate boxes. A match raises confidence that a detection is a physical cone; unmatched LiDAR clusters are down-weighted as likely false positives, and unmatched camera detections are retained at lower confidence. The approach is computationally cheap but inherits camera range limits and propagates calibration error directly into the association step.
 
-\textbf{Late (3D) fusion}---planned---combines 3D hypotheses from LiDAR clustering and stereo depth (or monocular depth where applicable), associating detections in world space with confidence weighting by sensor agreement. This path demands higher-quality calibration and depth estimation but should improve robustness for distant cones and partially occluded cones.
+\textbf{Late (3D) fusion}---planned---combines 3D hypotheses from LiDAR clustering and stereo (or monocular) depth in world space, weighting by sensor agreement and Mahalanobis distance between modality estimates. This path demands stronger calibration and depth estimation but improves robustness on distant and partially occluded cones by allowing either modality to support the other on disagreement.
 
-The fusion score will combine detector confidence, projected overlap, LiDAR cluster geometry, range, and temporal consistency across frames. More push tests and on-car tests are planned to validate whether the fused output rejects LiDAR-only false positives without discarding real cones during vehicle motion.
+The fusion score combines detector confidence, projected overlap, LiDAR cluster geometry, range, and temporal consistency across consecutive frames. Push and on-car tests are planned to validate that the fused output rejects LiDAR-only false positives without discarding real cones during vehicle motion.
+
+\subsection{Integration: Middleware, Compute Stack and Throughput}
+The choice of ROS\,2 distribution is coupled to the host OS: Humble Hawksbill targets Ubuntu 22.04, Jazzy Jalisco targets 24.04~\cite{ros2_paper}. Our development environment runs an Ubuntu 24.04 Docker image on the Jetson Orin, which constrains supporting libraries---notably NVIDIA's Isaac ROS suite, which we previously ran natively on 22.04/Humble but is not yet supported on 24.04. Re-establishing compatibility, and choosing between staying on a 22.04/Humble container or porting accelerated nodes to 24.04/Jazzy, is scheduled for the upcoming break.
+
+On-device data movement is a second concern. The default DDS-based ROS\,2 transport serialises and copies messages between nodes, so co-locating GPU producers (camera capture, neural inference) with GPU consumers (LiDAR projection, fusion) on the same Orin incurs repeated VRAM~$\leftrightarrow$~host RAM transfers that erode the perception budget. Isaac ROS Nitros addresses this with type-adapted, zero-copy intra-process communication that keeps tensors resident in GPU memory across compatible nodes~\cite{isaac_ros_nitros}; we adopt it for image-heavy stages and will investigate similar patterns for the LiDAR projection and fusion paths.
 
 \section{Initial Results}
 \label{sec:results}
 
 \subsection{Object Detection Latency}
-YOLO26n has been benchmarked for deployment on the Orin. Table~\ref{tab:yolo} summarises mean preprocessing, inference, and postprocessing times. TensorRT on GPU achieves roughly $4\times$ lower inference latency than ONNX on CPU, supporting the move to TensorRT for on-car deployment.
+YOLO26n has been benchmarked on the Orin (Table~\ref{tab:yolo}); TensorRT on GPU achieves roughly $4\times$ lower inference latency than ONNX on CPU, motivating TensorRT for on-car deployment.
 
 \begin{table}[!t]
 \caption{YOLO26n inference timing (milliseconds, mean unless noted)}
@@ -177,16 +179,29 @@ Inference (min--max) & 2.6--20.0 & 20.9--40.0 \\
 \end{tabular}
 \end{table}
 
-European-dataset-trained YOLOv8 and YOLO26 models detect the majority of cones in sample frames; YOLO26s averaged approximately 53\,ms per inference on ONNX CPU prior to TensorRT optimisation. RT-DETR and RF-DETR training are in progress; RF-DETR nano has been trained but not yet validated on-vehicle. Indoor tests at ${\sim}$5\,m revealed domain shift (artificial lighting, background), motivating further MMS collection and fine-tuning.
+FSOCO-trained YOLOv8 and YOLO26 models detect the majority of cones in sample MMS frames; YOLO26s averaged ${\sim}$53\,ms per inference on ONNX CPU prior to TensorRT optimisation. Fig.~\ref{fig:yolo26n_training} shows YOLO26n training and validation curves on FSOCO. RT-DETR and RF-DETR training are in progress (RF-DETR nano trained, not yet validated on-vehicle). Indoor tests at ${\sim}$5\,m revealed domain shift (artificial light, background), motivating further MMS fine-tuning.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.95\textwidth]{./resources/yolo26n_europe_result.png}
+\caption{YOLO26n training results on the FSOCO European cone dataset: training and validation loss curves (box, classification, DFL) with precision, recall, mAP@50, and mAP@50-95 over 75 epochs. Validation losses track training losses closely and precision/recall converge above 0.6 and 0.85 respectively, indicating that the FSOCO-trained baseline transfers usefully to MMS imagery prior to any MMS fine-tuning.}
+\label{fig:yolo26n_training}
+\end{figure*}
 
 \subsection{Sensor Fusion and Integration}
-Two-dimensional fusion has been prototyped: LiDAR clusters are projected onto the image plane and matched to YOLO bounding boxes. Initial runs identified calibration and distortion handling as limiting factors---misalignment reduces association quality and leaves false positives from LiDAR-only clusters. More push tests, followed by on-car testing, are planned to validate fusion on the M25/M26 platform. The perception node already supports TensorRT-capable inference paths as well as ONNX inference in C++; camera nodes use Isaac ROS Nitros to mitigate ROS\,2 transport overhead for large image messages (reported 5--7$\times$ improvement over standard publishing in prior tests). Bring-up of the combined LiDAR-and-camera graph also surfaced a transport-level bottleneck: the LiDAR sensor produces data at 100\,Hz, but the current pipeline batches 10 frames before publishing, giving an effective 10\,Hz LiDAR update rate; this rate can degrade further when the stereo camera publishes alongside it. This is consistent with the serialisation and host-side copy overhead discussed in Section~\ref{sec:methodology}, and motivates moving the image-processing, projection, and fusion stages toward an Isaac ROS Nitros-based pipeline, where large image and tensor messages can remain in GPU memory between compatible nodes instead of being repeatedly copied through host memory.
+Two-dimensional fusion has been prototyped: LiDAR clusters are projected onto the image plane and matched to YOLO bounding boxes (Fig.~\ref{fig:lidar_overlay}). Initial runs identified calibration and distortion handling as the limiting factors---misalignment reduces association quality and leaves false positives from LiDAR-only clusters.
 
-\subsection{Anticipated Outcomes}
-By project completion we expect: (i)~quantified false-positive reduction versus LiDAR-only baselines on recorded and live sequences; (ii)~stable colour classification at 20--30\,m after fine-tuning and calibration refinement; (iii)~fusion and detection within the 100\,ms budget using TensorRT; and (iv)~release of a documented MMS dataset with aligned LiDAR for the FS community.
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{./resources/object_detection_lidar_overlay.png}
+\caption{Early 2D fusion: LiDAR returns projected onto the camera image and overlaid with YOLO detections. Coloured markers indicate projected LiDAR clusters associated with bounding boxes.}
+\label{fig:lidar_overlay}
+\end{figure}
+
+The perception node supports TensorRT and ONNX inference paths in C++; camera nodes use Isaac ROS Nitros, with prior measurements showing 5--7$\times$ improvement over standard publishing for large image messages. Bring-up of the combined LiDAR--camera graph surfaced a transport bottleneck: the LiDAR samples at 100\,Hz but the current pipeline batches 10 scans before publishing (10\,Hz effective), and this rate degrades further when the stereo camera publishes concurrently. This is consistent with the serialisation and copy overhead discussed in Section~\ref{sec:methodology} and motivates moving image-processing, projection, and fusion stages onto Isaac ROS Nitros so tensors remain in GPU memory between compatible nodes.
 
 \section{Conclusion}
-This paper outlined an initial design for camera--LiDAR cone perception for the MMS M25/M26 autonomous platform. LiDAR-only perception is insufficient for colour-aware track following; combining learned camera detectors with geometric LiDAR cues addresses false positives and classification gaps. Early results confirm real-time YOLO inference is feasible on embedded hardware and that 2D fusion is implementable, with calibration accuracy as the immediate technical risk. Ongoing work focuses on dataset expansion, multi-model benchmarking, improved calibration tooling, and rigorous fusion evaluation on track.
+We outlined an initial design for camera--LiDAR cone perception on the MMS M25/M26 platform. LiDAR-only perception is insufficient for colour-aware track following; combining learned camera detectors with geometric LiDAR cues addresses false positives and classification gaps. Early results confirm that real-time YOLO inference is feasible on embedded hardware and that 2D fusion is implementable, with calibration accuracy and ROS\,2 transport overhead the immediate technical risks. Ongoing work targets: (i)~quantified false-positive reduction versus the LiDAR-only baseline; (ii)~stable blue/yellow classification at 20--30\,m; (iii)~end-to-end fusion within the 100\,ms budget on the Jetson Orin; and (iv)~release of a documented MMS dataset with aligned LiDAR for the FS community.
 
 \section*{Acknowledgment}
 The authors thank Dr Binh Nguyen and Associate Professor Thanh Thi Nguyen for supervision, and the Monash Motorsport Autonomous Systems team for hardware access and integration support.
@@ -210,12 +225,6 @@ Academic Motorsport Club Zurich, ``Camera-based cone detection,'' in \emph{FSG A
 
 \bibitem{rtdetr}
 W. Lyu \emph{et al.}, ``RT-DETR: Real-time detection transformer,'' \emph{arXiv preprint arXiv:2304.08069}, 2023.
-
-\bibitem{thinkautonomous}
-Think Autonomous, ``9 types of sensor fusion algorithms,'' 2021. [Online]. Available: \url{https://www.thinkautonomous.ai/blog/9-types-of-sensor-fusion-algorithms/}
-
-\bibitem{late_fusion}
-P. L. J. Dillard, ``Late fusion for object detection,'' in \emph{Proc. IEEE IV}, 2007.
 
 \bibitem{lidar_cam_calib}
 J. Pandey \emph{et al.}, ``Automatic extrinsic calibration of a camera and a 3D LiDAR using line and plane correspondences,'' \emph{Int. J. Robot. Res.}, vol. 34, no. 12, pp. 1465--1481, 2015.
@@ -243,6 +252,24 @@ A. G. Howard \emph{et al.}, ``MobileNets: Efficient convolutional neural network
 
 \bibitem{active_learning}
 B. Settles, ``Active learning literature survey,'' Univ. of Wisconsin--Madison, Dept. of Comput. Sci., Tech. Rep. 1648, 2009.
+
+\bibitem{faster_rcnn}
+S. Ren, K. He, R. Girshick, and J. Sun, ``Faster R-CNN: Towards real-time object detection with region proposal networks,'' in \emph{Proc. NeurIPS}, 2015.
+
+\bibitem{fsoco}
+Curtin Motorsport, ``FSOCO European cone dataset,'' Roboflow Universe, 2024. [Online]. Available: \url{https://universe.roboflow.com/curtin-uni/fsoco-epxsa}
+
+\bibitem{livox_hap}
+Livox Technology, ``Livox HAP solid-state LiDAR,'' product page, 2024. [Online]. Available: \url{https://www.livoxtech.com/hap}
+
+\bibitem{zed1}
+Stereolabs, ``ZED stereo camera datasheet,'' 2018. [Online]. Available: \url{https://www.mybotshop.de/Datasheet/zed-camera-datasheet.pdf}
+
+\bibitem{basler_ace}
+Basler AG, ``acA3800-10gc area scan camera,'' product datasheet, 2023.
+
+\bibitem{bosch_stereo}
+Bosch Mobility Solutions, ``Stereo video camera,'' product page, 2024.
 
 \end{thebibliography}
 
