@@ -18,7 +18,7 @@
 \author{
 \IEEEauthorblockN{Ian Nguyen and Ryan Wong}
 \IEEEauthorblockA{
-Monash Motorsports Autonomous Systems\\
+Monash Motorsport Autonomous Systems\\
 Faculty of Engineering, Monash University\\
 Clayton, VIC 3800, Australia
 }
@@ -27,7 +27,7 @@ Clayton, VIC 3800, Australia
 \maketitle
 
 \begin{abstract}
-Autonomous Formula Student vehicles must perceive coloured track cones reliably to support simultaneous localisation and mapping (SLAM) and motion planning. Monash Motorsport's current perception stack relies on LiDAR filtering and clustering algorithms, which yield three-dimensional positions but cannot classify cone colour and produce false positives on small or distant targets. This project develops a camera--LiDAR fusion pipeline for the team's ROS\,2 stack to improve detection fidelity and supply the colour labels required for track identification. The approach combines CNN and transformer-based object detectors trained on Formula Student imagery, camera--LiDAR calibration, and both early (projection-based) and late (object-level) fusion. Initial work has benchmarked YOLO26 on the Jetson Orin, contrasted TensorRT against ONNX runtimes, and prototyped two-dimensional fusion. Anticipated outcomes include reduced false-positive rates, reliable blue/yellow classification at 20--30\,m, and end-to-end latency within the team's 100\,ms perception budget.
+Autonomous Formula Student vehicles must perceive coloured track cones reliably to support Simultaneous Localisation and Mapping (SLAM) and motion planning. Monash Motorsport's current perception stack relies on LiDAR filtering and clustering algorithms, which yield three-dimensional positions but cannot classify cone colour and produce false positives on small or distant targets. This project develops a camera--LiDAR fusion pipeline for the team's ROS\,2 stack to improve detection fidelity and supply the colour labels required for track identification. The approach combines CNN and transformer-based object detectors trained on Formula Student imagery, camera--LiDAR calibration, and both early (projection-based) and late (object-level) fusion. Initial work has benchmarked YOLO26 on the Jetson Orin, contrasted TensorRT against ONNX runtimes, and prototyped two-dimensional fusion. Anticipated outcomes include reduced false-positive rates, reliable blue/yellow classification at 20--30\,m, and end-to-end latency within the team's 100\,ms perception budget.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -184,7 +184,7 @@ FSOCO-trained YOLOv8 and YOLO26 models detect the majority of cones in sample MM
 \begin{figure*}[!t]
 \centering
 \includegraphics[width=0.95\textwidth]{./resources/yolo26n_europe_result.png}
-\caption{YOLO26n training results on the FSOCO European cone dataset: training and validation loss curves (box, classification, DFL) with precision, recall, mAP@50, and mAP@50-95 over 75 epochs. Validation losses track training losses closely and precision/recall converge above 0.6 and 0.85 respectively, indicating that the FSOCO-trained baseline transfers usefully to MMS imagery prior to any MMS fine-tuning.}
+\caption{YOLO26n training results on the FSOCO European cone dataset: training and validation loss curves (box, classification, and DFL---Distribution Focal Loss, which supervises the predicted distribution of box edge offsets rather than a single coordinate) with precision, recall, mAP@50, and mAP@50-95 over 75 epochs. In each plot the blue trace shows the raw per-epoch value and the orange trace is an exponential moving average (EMA) smoother applied to reveal the underlying trend through batch-level noise. Validation losses track training losses closely and precision/recall converge above 0.6 and 0.85 respectively, indicating that the FSOCO-trained baseline transfers usefully to MMS imagery prior to any MMS fine-tuning.}
 \label{fig:yolo26n_training}
 \end{figure*}
 
