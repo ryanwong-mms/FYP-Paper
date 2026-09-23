@@ -1,0 +1,443 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{xurl}
+\usepackage{balance}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+
+\IEEEoverridecommandlockouts
+
+\begin{document}
+
+\title{Camera--LiDAR Colour Fusion for Cone Perception in Formula Student Driverless Racing}
+
+\author{
+\IEEEauthorblockN{Ian Nguyen and Ryan Wong}
+\IEEEauthorblockA{
+Monash Motorsport Autonomous Systems\\
+Faculty of Engineering, Monash University\\
+Clayton, VIC 3800, Australia
+}
+}
+
+\maketitle
+
+\begin{abstract}
+Formula Student driverless cars must colour the cones that bound the track before mapping can separate the left and right sides. Monash Motorsport's LiDAR pipeline returns metric cone positions and no colour. This paper reports a ROS\,2 pipeline on the M25/M26 car that paints detector colour onto LiDAR centroids and passes that array to graph-based SLAM. A 22-layer ResNet, YOLOv8n, and YOLO26n run under TensorRT on a Jetson Orin. RT-DETR was not deployed: no TensorRT engine could be built for the on-car runtime. Two-dimensional fusion stores a short queue of stamped centroids, projects the frame nearest the camera stamp into the image, and matches it to boxes. Stereo depth from the ZED was measured on cones and dropped, because the camera baseline cannot support a range estimate at competition distance. H.264 recording reduced stored video from about 7\,GB/min to about 100\,MB/min at 1080p and 15\,fps.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Formula Student, camera--LiDAR fusion, cone detection, SLAM, ROS\,2
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:introduction}
+
+\IEEEPARstart{A}{utonomous} Formula Student cars drive tracks marked by coloured cones~\cite{fsrules}. Blue cones bound one side and yellow cones the other. Perception has to return a position and a colour before Simultaneous Localisation and Mapping (SLAM) can build a map that path planning can turn into a racing line~\cite{amz_perception,kaess2012}. Monash Motorsport (MMS) runs this stack on the M25 and M26 electric cars. The LiDAR path filters and clusters a Livox HAP cloud into cone centroids in about 11\,ms. Those centroids have no colour, and small or distant clusters still include objects that are not cones~\cite{mms_lidar}.
+
+A camera supplies the missing colour. It does not, on this car, supply a depth that should replace the LiDAR. The stereo baseline of the team ZED is short, and depth error grows with the square of range~\cite{hartley2004}. Feeding that depth into SLAM would place cones in the wrong part of the map.
+
+\textbf{Problem.} How should camera class and LiDAR geometry be combined, in real time on the existing Jetson, so that SLAM receives coloured cones whose positions still come from the LiDAR?
+
+The deployed answer is early fusion in the image plane. A detector labels boxes. Perception keeps the geometry. A timestamp queue lines the two up, and a projection step copies colour onto each LiDAR centroid. SLAM subscribes to that coloured array. The rest of this paper records what was built, what was measured, and which alternatives were tried and set aside: stereo cone ranging, a detector with no TensorRT engine, and an automatic extrinsic calibrator that is specified and not yet running.
+
+\section{Related Work}
+\label{sec:related}
+
+Formula Student perception has converged on two complementary measurements. LiDAR clustering gives metric positions without an appearance model. Camera detectors, usually a YOLO variant, give colour~\cite{yolo,amz_yolo,yolov8}. MMS already had the first of these. The open problem on this car was to attach colour without giving up the LiDAR position, and to do it inside a perception budget of 100\,ms.
+
+Detector choice is constrained by the Jetson Orin and by TensorRT. YOLOv8n is a one-stage convolutional detector and still needs non-maximum suppression (NMS) to collapse overlapping boxes~\cite{yolov8}. YOLO26 adds a one-to-one head that can emit a single box per object and skip that suppression step~\cite{yolo26}. RT-DETR replaces the convolutional head with a transformer decoder and is accurate on general detection benchmarks~\cite{rtdetr}. Accuracy on a benchmark is irrelevant here if the model cannot be compiled for the car. A small ResNet~\cite{resnet}, trained only for cones, was kept as a third TensorRT model so the comparison was not limited to the Ultralytics family.
+
+Fusion splits into early and late forms. Early fusion projects LiDAR into the image and associates points with boxes. The position stays in the LiDAR frame. Late fusion estimates a 3D position from each sensor and merges the two. Late fusion needs a camera depth that is competitive with the LiDAR. For a stereo pair the uncertainty of a disparity measurement $\sigma_d$ maps to a depth uncertainty
+\begin{equation}
+\sigma_Z \approx \frac{Z^{2}}{f B}\,\sigma_d,
+\label{eq:stereo}
+\end{equation}
+where $Z$ is range, $f$ is focal length in pixels, and $B$ is the baseline~\cite{hartley2004}. The original ZED baseline is 120\,mm~\cite{zed1}. At the ranges where a cone is only a few pixels tall, that baseline makes $\sigma_Z$ larger than the cone spacing the rules allow. A wider pair of monocular cameras changes $B$ directly. An earlier MMS stack did this with two Basler ace USB cameras, matching a template between views and converting disparity with the same relation~\cite{basler}. That code is the precedent for the improvement in Section~\ref{sec:discussion}, and it is not what the current car runs.
+
+Any projection fusion needs the rigid transform between the sensors. Plane-only checkerboard methods need at least three poses. Zhou, Li, and Kaess recover rotation and translation from one pose by using the board plane together with its boundary lines, and they show that parallel boards with parallel edges are the same constraint, so the board can sit close to the LiDAR where the returns actually sample the edge~\cite{zhou2018}. That is the calibrator to implement. The running stack still uses a measured rigid transform.
+
+A wrong colour is a different failure from a missed cone. A missed cone leaves a gap the planner can sometimes bridge, because the rules space cones of one colour a few metres apart and the lane has a minimum width the team's planners already treat as a constraint~\cite{fsrules,mms_lidar}. A blue cone stored on the yellow side invents a boundary that was not there, and the autocross triangulation will route through it. That is the reason the colour history votes over several observations instead of trusting the latest box, and the reason an unknown label is withheld from the vote rather than written as a side.
+
+A sensor that returns colour on the point itself would remove the association step. Ouster's Rev8 digital LiDAR family is the first commercial line to advertise native colour, with a Jetson software path~\cite{ouster_rev8}. Section~\ref{sec:discussion} compares that option with the quote MMS actually received.
+
+\section{System Design}
+\label{sec:system}
+
+\subsection{Sensors and compute}
+The range sensor is a Livox HAP, a solid-state automotive LiDAR with a $120^{\circ}{\times}25^{\circ}$ field of view and a range of about 150\,m~\cite{livox_hap}. It samples internally at 100\,Hz. A single scan of that pattern is sparse on a cone, which is why perception batches several clouds before it clusters. The camera is the original Stereolabs ZED, baseline 120\,mm~\cite{zed1}, grabbed on this car at HD1080 and 15\,fps. Only the left image enters the detector. The stereo depth cloud was used once, in the experiment of Section~\ref{sec:results}, and it is not an input of Fig.~\ref{fig:pipeline}.
+
+Both sensors and the detector run on one Jetson Orin. The camera node grabs into GPU memory and runs TensorRT on that same buffer. A full-resolution image is never copied across DDS between capture and inference. Detections are a small message and are published at the grab rate. The heavy products, an SVO file and the H.264 diagnostic topics, are for labelling and for Foxglove. SLAM does not subscribe to them.
+
+\subsection{Nodes on the running path}
+The running stack is a set of C++ ROS\,2 nodes. Fig.~\ref{fig:pipeline} is the path that runs. The ZED contributes its left image. The Livox contributes the cloud. State estimation contributes longitudinal and lateral velocity and yaw rate. Nothing in the figure is a second, parallel fusion.
+
+Perception stays geometric. Motion compensation warps a short batch of clouds into the latest LiDAR pose, ground points are removed, and the survivors are clustered. Post-checks then split a return that contains two cones and reject a cluster whose shape is not a cone. The output used by fusion is the surviving cluster cloud.
+
+The batch exists because the HAP scan does not repeat. One sweep can miss a cone that the next sweep hits. On the start line a stationary batch of many frames is accumulated to raise that density. While driving, the long batch is off and a shorter motion-compensation window is on: the checked-in window releases a cloud every five input scans. Each older scan is still expressed in the LiDAR pose at the time it was taken. Perception integrates the state-estimation velocity to carry it into the latest pose. Body-frame $(v_x, v_y)$ is rotated by the heading at the previous stamp, the horizontal displacement is $v\,\Delta t$, and the heading advances by yaw rate times $\Delta t$. The points are then rigidly transformed. That is the only place yaw rate enters the pipeline. It is ego-motion compensation inside a LiDAR batch, done before any pixel is computed.
+
+Ground removal runs on that cloud, because a cone is a small vertical object on a large plane. The track configuration crops to the forward field and then applies the radial ground filter. That filter divides the $120^{\circ}$ field into angular segments and radial bins, takes the lowest point in each bin as a ground prototype, and fits a line through those prototypes. A return is labelled ground when it lies close to one of those lines. RANSAC and a progressive morphological filter are implemented in the same node and are not in the running order. Clustering on the car is a GPU Euclidean clusterer. A CPU Euclidean clusterer and DBSCAN are the other implementations. After clustering, area and aspect checks drop clusters whose shape is not a cone. A separate double-cone check handles the case Euclidean clustering joins two cones into one blob, which is common once the returns are sparse. The cluster is projected onto the ground plane and its principal axis is taken. If the length along that axis sits in the band configured for a pair, and the aspect ratio does too, the blob is cut at the midpoint into two clusters. A blob longer than that band is rejected rather than halved, because it is no longer a plausible pair. Each half then becomes its own centroid, so the map can hold two landmarks where the clusterer saw one. What remains is a set of point groups. Fusion never sees the raw cloud. It sees one centroid per surviving group.
+
+The camera node reduces that cloud to one centroid per cluster, keeps a fixed-capacity queue of stamped centroid frames, and publishes a cone array whose geometry is the LiDAR centroid and whose colour is the matched detector class. Five classes are carried: blue, yellow, orange, large orange, and unknown.
+
+SLAM, with camera fusion enabled, subscribes to \texttt{/mms\_camera/cone\_array} rather than to the uncoloured \texttt{/mms\_perception/cone\_array}. The perception topic remains the fallback when fusion is off. Cone correspondence attaches a new centroid to an existing landmark when the two lie inside a distance threshold, so the same physical cone is not inserted twice. Each accepted observation is appended to a short colour history. Unknown labels, and labels below a minimum confidence, are not written. The class with the most entries becomes the landmark colour, and the higher confidence breaks a tie. iSAM2~\cite{kaess2012} then optimises the pose graph from those landmarks, from vehicle kinematics, and from GNSS when GNSS is enabled.
+
+Path planning never sees an image. It reads the SLAM map and builds an event-specific reference trajectory. Acceleration fits the straight boundaries from the cones near the start. Skidpad follows a precomputed pair of circles. Autocross takes a centreline from a Delaunay triangulation of the cone set. Trackdrive locks that path and replaces the racing line with a minimum-curvature trajectory. The blue and yellow labels are what separate the two boundaries in that map. A landmark stored as unknown still occupies a position. It does not tell a planner which side of the lane it bounds, so a lap whose colour history never settles cannot be asked to produce a centreline from colour alone.
+
+\subsection{What the map is asked to support}
+Each planner assumes a different amount of prior structure, and all of them assume the cone positions are already in one frame.
+
+Acceleration is a straight, marked lane. The planner searches a rectangle near the vehicle origin for the starting pair, treats every other cone as a candidate boundary point, and scores lines between those sets. The winning pair of boundaries is regressed to a centreline, a velocity profile is laid on that line, and the trajectory is then locked so a later noisy cone cannot bend a straight event.
+
+Skidpad is the opposite prior. The geometry is two circles of a known layout. The planner does not discover the shape from the map. It places a precomputed path in the SLAM frame and builds the velocity profile on that path. Colour still matters at the entrance, where the car has to join the correct circle, and it matters less once the path is the prior.
+
+Autocross has no prior shape. The cone set is triangulated. Midpoints of triangles that span the lane become vertices of a graph, and a traversal of that graph is the centreline, which is then splined. A blue cone written onto the yellow boundary, or an unknown cone left in the lane, changes which triangles are legal. This is the event where a wrong colour is a wrong path, not merely a wrong label.
+
+Trackdrive reuses a closed autocross map. The trajectory is locked once the lap is consistent, and a minimum-curvature line replaces the first centreline. The lock is only as good as the map it closed on. That is why Table~\ref{tab:map} counts colours on the map rather than boxes in an image: the planners never see the image.
+
+\subsection{What the optimiser touches}
+iSAM2 does not optimise colour. A cone factor is a bearing and a range from a vehicle pose to a landmark in the plane, either a unary factor on a known landmark or a joint factor while the map is still being built~\cite{kaess2012}. The factor is attached to the pose whose stamp is closest to the cone message, because the LiDAR observation is late relative to the odometry that has already been added. Odometry factors come from state estimation. A GNSS prior is optional and anchors the graph when it is enabled. Robust losses, Huber or Cauchy, down-weight a correspondence that landed on the wrong landmark. None of those residuals has a colour term.
+
+Colour is an attribute of the landmark, updated by the history vote at the moment of correspondence and copied out when the map is published. A later optimisation can move the landmark's $(x, y)$ without changing the class stored on it. That split is intentional. Geometry should be allowed to slide as the car closes the lap. The side of the lane should not flicker every time the detector blinks. It also means a perfect colour pipeline cannot tighten the pose graph, and a bad extrinsic cannot be observed as a rise in the iSAM2 cost. The evidence for colour has to be the histogram in Table~\ref{tab:map}, not the SLAM residual.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[
+    x=0.955cm, y=1cm,
+    font=\scriptsize,
+    box/.style={
+        draw, rounded corners=1.5pt, align=center,
+        inner sep=1.6pt, minimum height=8.6mm, text width=1.78cm,
+        fill=white
+    },
+    arr/.style={-{Latex[length=1.5mm]}, semithick}
+]
+% Pitch 2.35 cm. Camera y=2.55, LiDAR y=0.85, downstream y=-0.95.
+\node[box] (zed)  at (0,2.55)    {ZED left image};
+\node[box] (grab) at (2.35,2.55) {GPU grab};
+\node[box] (det)  at (4.70,2.55) {TensorRT boxes};
+\node[box] (rec)  at (7.05,2.55) {SVO and H.264 diagnostics};
+
+\node[box] (hap)  at (0,0.85)    {Livox cloud};
+\node[box] (warp) at (2.35,0.85) {Warp by $v_x,v_y,\dot\psi$};
+\node[box] (filt) at (4.70,0.85) {Filter, cluster, shape checks};
+\node[box] (buf)  at (7.05,0.85) {Stamped centroid queue};
+
+\node[box] (kin)   at (2.35,-0.95) {State estimation};
+\node[box] (proj)  at (7.05,-0.95) {Project with intrinsics and TF};
+\node[box] (match) at (9.40,-0.95) {Match centroid to one box};
+\node[box] (col)   at (11.75,-0.95) {SLAM colour history};
+\node[box] (isam)  at (14.10,-0.95) {iSAM2 pose and map};
+\node[box] (plan)  at (16.45,-0.95) {Event trajectory};
+
+\draw[arr] (zed) -- (grab);
+\draw[arr] (grab) -- (det);
+\draw[arr] (hap) -- (warp);
+\draw[arr] (warp) -- (filt);
+\draw[arr] (filt) -- (buf);
+\draw[arr] (proj) -- (match);
+\draw[arr] (match) -- (col);
+\draw[arr] (col) -- (isam);
+\draw[arr] (isam) -- (plan);
+
+% Recording leaves the grab, not the detector.
+\draw[arr] (grab.north) -- ++(0,0.38) coordinate (gj) -- (gj -| rec.north) -- (rec.north);
+% Yaw rate warps the cloud. The same kinematics enter iSAM2.
+\draw[arr] (kin.north) -- (warp.south);
+\draw[arr] (kin.south) -- ++(0,-0.42) coordinate (kb) -- (kb -| isam.south) -- (isam.south);
+% Detector boxes enter the match. Centroids enter the projection.
+\draw[arr] (det.south) -- ++(0,-0.38) coordinate (dj) -- (dj -| match.north) -- (match.north);
+\draw[arr] (buf.south) -- (proj.north);
+\end{tikzpicture}
+\caption{Operating camera--LiDAR path on the M25/M26 stack. Colour is copied from detector boxes onto LiDAR centroids. SLAM stores that colour and publishes the map used by path planning. Stereo depth is absent from this path.}
+\label{fig:pipeline}
+\end{figure*}
+
+\section{Detection and Data}
+\label{sec:detection}
+
+The on-car comparison contains only models that produce a TensorRT engine: a 22-layer cone ResNet, YOLOv8n, and YOLO26n. All three take a $640\times640$ input. RT-DETR was trained as a candidate and then excluded. The export path used on the Orin did not accept it, so a real-time engine was never available and the model was not scored on the car.
+
+Labels came from two sources, and they are not interchangeable. Roboflow's Segment Anything Model~\cite{sam} could propose cone masks from a text prompt on nearby cones in MMS footage, including frames from driver-in-cockpit stints such as Fig.~\ref{fig:driven_frame}. At longer range the masks broke up: distant cones lost their boundary, and asphalt and tree lines were pulled into the mask. A segmentation training set was not recoverable from those frames. Detector training therefore used the pre-annotated FSOCO European cone set~\cite{fsoco}, whose boxes already cover the blue, yellow, and orange classes the rules require. MMS imagery remains the test of whether a European-trained detector fires on Australian cones and on this camera. It is not, by itself, a range-complete segmentation dataset.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{./resources/2026_05_02_stint_18_driven_frame.png}
+\caption{Frame from a driver-in-cockpit stint on the M25 (2~May 2026). Close cones are large enough for a text-prompted mask. Cones near the tree line are the cases where that mask failed.}
+\label{fig:driven_frame}
+\end{figure}
+
+Fig.~\ref{fig:yolo26n_training} is the FSOCO training record for YOLO26n over 75 epochs. The first panels are the box loss, the classification loss, and the distribution-focal loss, which trains the network on the distribution of a box edge rather than on a single coordinate. The later panels are precision, recall, and mean average precision at the usual detection thresholds. In each panel the raw epoch value is drawn with a smoothed trace, because a single epoch moves with the batch. Validation loss falling alongside training loss is the check that the weights are not memorising the European set. The figure does not contain the 22-layer ResNet or YOLOv8n, and a curve on FSOCO is not an on-car accuracy. The transfer check is the track frame in Fig.~\ref{fig:lidar_overlay}, where those weights fire on Australian cones. How often they fire, and how often the colour survives into the map, is Table~\ref{tab:map}.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.98\textwidth]{./resources/yolo26n_europe_result.png}
+\caption{YOLO26n trained on FSOCO. Each panel shows the per-epoch value and a smoothed trace for the box, classification, and distribution-focal losses, then precision, recall, mAP at IoU 0.5, and mAP at IoU 0.5 to 0.95.}
+\label{fig:yolo26n_training}
+\end{figure*}
+
+Export is part of the selection, not a step after it. A TensorRT engine is built for one GPU architecture. An engine compiled on a workstation does not load on the Orin, so every candidate that cannot emit an engine is out of the on-car comparison regardless of its validation loss. The 22-layer ResNet, YOLOv8n, and YOLO26n cleared that bar. RT-DETR did not. The three engines are loaded in the same camera process as the grab, which is also why a second detector node was not kept: the previous split published the image from a driver node into a detector node, and that copy dominated the frame time.
+
+NMS is a weak lever on this scene. Cones are small, separated, and rarely overlap, so suppressing duplicate boxes removes little. YOLO26 can run its one-to-one head without NMS~\cite{yolo26}. YOLOv8n cannot. Side-by-side checks of the two nano models, on validation frames and on the car, showed the same cones being kept. That is the observation worth reporting. It is not an accuracy table, and it is not a reason to prefer YOLO26 for mean average precision. The reason to prefer a nano TensorRT model is latency, which Section~\ref{sec:results} measures for YOLO26n.
+
+\section{Fusion, Timing, and Recording}
+\label{sec:fusion}
+
+\subsection{Two-dimensional association}
+Perception publishes cluster-labelled points. The camera node averages each cluster to a centroid in the LiDAR frame and pushes the set onto a deque keyed by the cloud stamp. When a detection arrives, the node takes the centroid frame whose stamp is closest. It transforms those points into the camera optical frame with the extrinsic TF. A point $(X, Y, Z)$ in that frame, with $Z>0$, projects by the pinhole model stored in \texttt{CameraInfo},
+\begin{equation}
+u = f_x \frac{X}{Z} + c_x, \qquad v = f_y \frac{Y}{Z} + c_y .
+\label{eq:pinhole}
+\end{equation}
+Points behind the camera are dropped. Each projected centroid is then offered to the detector boxes. The cost is the distance outside the box, scaled by a fraction of the box width and height, so a centroid that falls just outside a distant box can still match. The acceptance test is an ellipse around the box, not a hard inside-the-rectangle test. For a projected point and a box of width $w$ and height $h$, with a margin fraction $m$, the point is eligible when the squared distance outside the box satisfies
+\begin{equation}
+\left(\frac{\Delta u}{m w}\right)^{2} + \left(\frac{\Delta v}{m h}\right)^{2} \le 1,
+\label{eq:margin}
+\end{equation}
+and the distance is treated as zero when the point already lies inside. A distant cone is only a few pixels tall, so a one-pixel extrinsic bias would reject every true match if $m$ were zero. The margin is that tolerance. It is also large enough to accept a wrong neighbour, which is why it is not a substitute for a better extrinsic.
+
+Candidates that pass \eqref{eq:margin} are sorted by that distance and assigned greedily, one box to one centroid. The published cone keeps the LiDAR centroid as its position and the detector class as its colour. A centroid with no box stays unknown. A box with no centroid does not invent a range. The class list is the FSOCO order used at training time: blue, large orange, orange, unknown, yellow. The unknown class is a legal detector output and is also the value written when the match fails, so a downstream node cannot tell those two cases apart from the colour field alone. The sync diagnostic, which records the camera stamp, the centroid-frame stamp, and their difference, is what separates a late cloud from a detector that abstained.
+
+The yaw-rate term in Fig.~\ref{fig:pipeline} sits in perception, upstream of this match. While the car moves, a cloud expressed in an older LiDAR pose is rotated and translated into the latest pose using $v_x$, $v_y$, and yaw rate over the time since that cloud was taken. Fusion does not apply a second yaw correction. It only refuses to pair a camera frame with a stale centroid set. The two mechanisms solve different errors: ego-motion inside a LiDAR batch, and the offset between the LiDAR publish time and the camera stamp.
+
+\subsection{Why the streams are not synchronous}
+The HAP samples internally at 100\,Hz~\cite{livox_hap}. Motion compensation then holds five of those scans, so the cloud fusion sees is slower than the sensor and is not locked to the camera. The camera grabs at HD1080 and 15\,fps. Diagnostic image topics can be throttled further. The queue exists because those clocks differ. At speed, the residual $\Delta t$ between the camera stamp and the nearest centroid frame is enough to slide a distant cone by a large fraction of its own box, which is why the motion-compensated cloud and the nearest-stamp lookup are both required. Raising the rate at which clusters are published, so that $\Delta t$ falls to a fraction of a camera frame, is discussed in Section~\ref{sec:discussion}.
+
+\subsection{Calibration in the running stack}
+Intrinsics are Zhang's checkerboard calibration~\cite{zhang_calib}. A planar target is shown at several orientations, the homography of each view yields the focal lengths and principal point, and a radial-tangential distortion model is solved with them. Those parameters are stored in \texttt{CameraInfo} at the resolution the detector actually sees, so \eqref{eq:pinhole} and the boxes live in the same pixel grid. A calibration done at the diagnostic resolution has to be scaled by the ratio of the two downscale factors before it is used, or every centroid lands in the wrong place by that constant.
+
+Extrinsics are the rigid transform between the Livox frame and the camera optical frame, broadcast as a TF. Two errors in that transform do not look the same in the image. A small rotation $\delta\theta$ moves a point at range $Z$ sideways by about $Z\,\delta\theta$, and the pinhole projection turns that into a pixel shift of about $f\,\delta\theta$, independent of range. A small translation $\delta t$ projects to about $f\,\delta t/Z$, which shrinks as the cone gets further away. Distant mismatches in Fig.~\ref{fig:lidar_overlay} are therefore evidence about orientation first. Projection error of centroids against their boxes, on frames not used to choose the transform, is the number that would separate calibration error from detector error. That number has not been computed, and an automatic estimator is not in the loop. Section~\ref{sec:discussion} says what the estimator should be.
+
+\subsection{Recording}
+Two compressed recordings exist, and they serve different consumers. The ZED SDK writes an SVO during \texttt{grab()}, using its H.264 mode, and that file never crosses DDS. The same images can be published as \texttt{CompressedVideo} through the Foxglove transport, so an mcap bag and a Foxglove client decode H.264 instead of raw frames. A replay script runs an SVO back through the camera node and records the live topic set into an mcap, which is how a training clip becomes a ROS bag. On the Jetson the checked-in ROS encoder is \texttt{libx264}, with the hardware \texttt{h264\_nvenc} option left commented. The SVO path is the SDK compressor, which uses NVENC when that encoder is present. Foxglove will only decode the stream reliably when every packet is a keyframe, so the group-of-pictures length is set to one and the target rate is 20\,Mbit/s. That choice spends bits to keep a randomly seekable recording, which is why the compressed size in Section~\ref{sec:results} is far below raw frames and still larger than a normal inter-frame video of the same scene. The measured comparison is uncompressed image traffic against this regime, both at 1080p and 15\,fps.
+
+The replay path is deliberate. An SVO is not a ROS bag, so a training clip cannot be dropped onto the fusion node as it stands. The conversion script starts an mcap recorder on the live camera topics, plays the SVO through the camera node in real time so the diagnostic throttles match a live run, and then rewrites the bag stamps. Fusion tests and detector exports therefore see the same six topics a track session would have published: the compressed colour image, the debug image, the camera info, the detections, the diagnostics, and the depth cloud when it is enabled.
+
+\subsection{What is watched on a run}
+The node publishes a small diagnostics message at the grab rate: the sensor frame rate, the rate the pipeline actually sustains, the rate of the heavy diagnostic topics, and the number of boxes in the frame. If the pipeline rate falls below the sensor rate, inference or a diagnostic publish is not keeping up, and the fix is to drop a subscriber or raise the downscale, not to change the detector architecture. The fusion path adds a sync sample for the same reason. It records the camera stamp, the centroid-frame stamp that was chosen, the gap between them, and whether a match was found. A large gap with boxes still present is lag. A small gap with matches landing beside the cones is the extrinsic. A small gap with empty boxes is the detector. Those three are otherwise identical in the overlay, which is why the overlay alone was not used as a score.
+
+Heavy images stay off the critical path in a second sense. They are published only when a subscriber exists, and they can be throttled independently of the grab. A Foxglove session that opens the debug image therefore cannot, by itself, stall the detections topic: the grab loop writes into a latest-only buffer, and a slow DDS send overwrites that buffer instead of blocking the next frame. The cost of looking at the car is paid by the viewer, up to the point where the encoder itself cannot hold 15\,fps. That split is what made a 7\,GB/min raw image and a 100\,MB/min compressed image able to coexist with a detector that still has to finish inside the perception budget.
+
+\section{Results}
+\label{sec:results}
+
+\subsection{What can run on the car}
+Table~\ref{tab:deploy} is the deployment filter, before any accuracy claim. Three models produce an engine and were available for on-car checks. RT-DETR did not. No mean-average-precision table is reported across the three TensorRT models. The qualitative finding is the one in Section~\ref{sec:detection}: YOLOv8n and YOLO26n keep the same cones, including when YOLO26 is run without NMS.
+
+\begin{table}[!t]
+\caption{Detectors considered for on-car inference}
+\label{tab:deploy}
+\centering
+\begin{tabular}{llc}
+\toprule
+\textbf{Model} & \textbf{TensorRT} & \textbf{On the car} \\
+\midrule
+22-layer ResNet & yes & evaluated \\
+YOLOv8n & yes & evaluated \\
+YOLO26n & yes & evaluated \\
+RT-DETR & no engine & not run \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:yolo} is the latency that justified TensorRT. On the Orin, YOLO26n inference falls from 25.9\,ms mean on ONNX CPU to 6.4\,ms mean on TensorRT GPU, about four times lower, with a worst case of 20\,ms against 40\,ms. Preprocess remains a few milliseconds. The LiDAR-only geometric stack is about 11\,ms, and the project budget is 100\,ms end to end. These figures show that a nano detector fits beside clustering. They are not a measured latency for the full fused graph.
+
+\begin{table}[!t]
+\caption{YOLO26n timing on the Jetson Orin (milliseconds)}
+\label{tab:yolo}
+\centering
+\begin{tabular}{lrr}
+\toprule
+\textbf{Stage} & \textbf{TensorRT} & \textbf{ONNX CPU} \\
+\midrule
+Preprocess & 5.2 & 8.6 \\
+Inference & 6.4 & 25.9 \\
+Postprocess & 1.8 & 0.4 \\
+\midrule
+Inference (min--max) & 2.6--20.0 & 20.9--40.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{One cone, end to end}
+Consider one blue cone ahead of the car, and what has to be true before it can bend a path.
+
+The HAP return is a few points on the cone's face. Those points sit in the LiDAR frame at the stamp of their scan. If that scan is not the newest in the motion-compensation window, they are rigidly moved by the integrated velocity and yaw rate into the newest pose. The crop keeps them, the radial filter does not call them ground, and the GPU Euclidean clusterer groups them with the other returns on the same face. Area and aspect checks let the group through. The group is now one centroid, still in the Livox frame, still without a colour.
+
+The camera, at its own stamp, has a box on the left image from the TensorRT engine. The fusion node takes the centroid frame whose stamp is nearest, transforms the point into the optical frame, and applies \eqref{eq:pinhole}. If the point lands inside the margin of \eqref{eq:margin} and wins the greedy assignment, the message that leaves the camera node has the LiDAR $(x, y)$ and the class blue. SLAM attaches it to an existing landmark or allocates a new one, appends blue to the colour history if the confidence clears the floor, and adds a bearing-range factor to the nearest pose. iSAM2 may later move the point. The class stays blue unless a longer run of another class outvotes it. Path planning then sees a boundary cone. Every other outcome, a ground rejection, a missed box, a lost race against a neighbouring box, a stamp gap, leaves either no landmark or a landmark with no side.
+
+Fig.~\ref{fig:lidar_overlay} is one frame of that chain, with detector boxes and the associated LiDAR returns drawn on the image. Nearby blue, yellow, and orange cones receive a class. The association is doing what Section~\ref{sec:fusion} specifies: a LiDAR position, a camera colour. The figure is not a count of false positives removed. Misalignment of the extrinsic, and distortion that the projection does not fully absorb, still shifts centroids relative to boxes. Unmatched LiDAR cones stay in the array as unknown rather than being deleted. A numerical drop in false positives against the LiDAR-only stack has not been measured.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{./resources/object_detection_lidar_overlay.png}
+\caption{Track frame from the M25. Boxes are detector outputs. Overlaid returns are LiDAR clusters associated with those boxes. Position remains the LiDAR estimate.}
+\label{fig:lidar_overlay}
+\end{figure}
+
+\subsection{Where a match fails}
+Four failures show up before any map is built, and they are not the same fault.
+
+A centroid with no projection is either behind the camera or outside the image. The ZED's horizontal field is wide and the HAP's vertical field is only $25^{\circ}$, so a cone the LiDAR still ranges can sit above or below the image, particularly over a crest or once the nose pitches. That cone stays unknown. It is a field-of-view miss, and no detector improvement fixes it.
+
+A centroid that projects and misses every box is either a LiDAR false positive or a detector miss. The overlay cannot tell those apart. Deleting the centroid would hide real cones the detector dropped. Keeping it as unknown hands the map a position with no side. Table~\ref{tab:map} is where that choice becomes visible: a stint with many unknown landmarks and few blue and yellow ones has not failed geometrically, it has failed to colour.
+
+A centroid that takes the wrong box is the expensive case. The margin in \eqref{eq:margin} and a rotated extrinsic both cause it, and they cause it in opposite directions. The margin is loose on purpose for distant, small boxes. A rotation error, as Section~\ref{sec:fusion} notes, shifts every range by about the same number of pixels, so a near cone and a far cone can both latch onto a neighbour. The sync stamp separates a third version of the same picture: the box is right, the centroid is from an older pose, and the point has slid along the image because the car yawed. The diagnostic difference between those stamps is the measurement that distinguishes lag from calibration. It has been logged. It has not been reduced to a table.
+
+A detector output of unknown and a failed match both store the unknown colour. The map vote ignores both. A later confident blue or yellow can still set the landmark. A stint that never produces that later observation keeps the cone sidelined, which is the correct behaviour and also a silent one. The per-stint counts are what would show how often it happens.
+
+\subsection{Stereo depth}
+A separate experiment cut the ZED depth cloud to each box and kept points whose hue matched the predicted cone colour. The intent was a camera-side 3D cluster that could be compared with the LiDAR centroid. It was not used. With $B = 120$\,mm in \eqref{eq:stereo}, disparity error at the ranges in Fig.~\ref{fig:lidar_overlay} makes a cone position from the ZED unusable. The coloured camera clusters were inspected and then left out of the cone array that SLAM consumes. The operating system is the 2D path only. No plot of measured $\sigma_Z$ against range is included, because the estimates were already too poor to calibrate against the LiDAR.
+
+\subsection{Recording rate}
+Uncompressed image traffic at 1080p and 15\,fps was about 7\,GB/min. The H.264 path, SVO on disk and \texttt{CompressedVideo} in the bag, was about 100\,MB/min at the same resolution and rate. Foxglove can decode that stream, so a remote viewer still sees a near full-resolution image. The point cloud topic was left uncompressed. This is a logging result. It does not change detection latency.
+
+\subsection{Map logs still to be entered}
+The quantity that closes the argument is the coloured map, not the single frame in Fig.~\ref{fig:lidar_overlay}. Table~\ref{tab:map} is the reporting format for that log: one row per stint, with the landmark count after correspondence and the colour histogram after the history vote. Association here means the share of map cones whose stored colour is not unknown. The cells are blank. They will be filled from the SLAM map once those stints are exported. Each row should name the log, not a hand-picked frame. Cones are the landmark count after correspondence. The five colour columns are the vote result, so a cone that was unknown for the first half of a straight and blue thereafter is blue, once, if blue won the history. Association is unknown subtracted from the cone count, divided by the cone count. A row that is mostly unknown with a high cone count is a LiDAR map the camera did not colour. A row with blue and yellow roughly balanced, and a small unknown count, is the map the autocross planner can actually split into two boundaries. Orange and large orange are counted separately because they mark starts and exits in the rules and are not a substitute for a side. Until those cells are numbers, this paper does not claim a map-level colour rate.
+
+\begin{table*}[!t]
+\caption{SLAM map summary by stint. Counts are landmarks after correspondence, not raw detections. Association is the share of map cones whose colour is not unknown. Dashes are unfilled and will be replaced from the map logs.}
+\label{tab:map}
+\centering
+\renewcommand{\arraystretch}{1.35}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lrrrrrrc@{}}
+\toprule
+\textbf{Stint} & \textbf{Cones} & \textbf{Blue} & \textbf{Yellow} & \textbf{Orange} & \textbf{Large} & \textbf{Unknown} & \textbf{Assoc.} \\
+\midrule
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+--- & --- & --- & --- & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular*}
+\end{table*}
+
+\subsection{What was not measured}
+Held-out mAP for the three TensorRT models, reprojection error of the extrinsic, end-to-end latency of the fused graph, a false-positive rate against LiDAR-only perception, and the per-stint map counts in Table~\ref{tab:map} are not in this paper. Claims above stop at the timing tables, the overlay, the training curves, the stereo rejection, and the recording rates.
+
+\section{Discussion}
+\label{sec:discussion}
+
+The failures are informative because each one points at a missing measurement rather than at a missing software feature.
+
+\subsection{Where the time goes}
+The perception budget is 100\,ms, set so that a cone can still be in the map before the planner needs it at the speeds this car runs. Two pieces of that budget have been timed, and they were not timed as one graph. The LiDAR-only geometric stack is about 11\,ms. YOLO26n on TensorRT spends 5.2\,ms preprocessing, 6.4\,ms in the network, and 1.8\,ms postprocessing, with a worst measured inference of 20\,ms. Those stages overlap the LiDAR work: the camera node does not wait for clustering, and clustering does not wait for the network. The serial part is the join. A centroid cannot be coloured until both the cluster cloud and the boxes exist, and the queue only helps when the cloud is already in the buffer. The unmeasured interval is that join, plus the TF lookup and the publish onto the topic SLAM reads.
+
+Nothing in the measured pieces threatens the 100\,ms on its own. A 20\,ms inference spike still leaves the geometric stack room to finish. The way the budget is actually lost is a subscriber. An uncompressed image at 15\,fps is about 7\,GB/min, and that traffic shares the same machine as the detector. The compressed path at about 100\,MB/min is what keeps a viewer attached without spending the budget on a copy. Until the fused graph is timed as one trace, from scan stamp to coloured cone stamp, the claim is only that the pieces which have been measured fit, and that the recording path was changed so it would stop being the piece that did not.
+
+\subsection{What colour is for}
+Blue and yellow are boundaries. Orange and large orange are not a third boundary. In the rules they mark the start, the finish, and the exits, and the planners already special-case the cones near the origin rather than treating every orange landmark as a wall~\cite{fsrules}. A pipeline that is accurate on blue and yellow and weak on orange can still produce a centreline, and it can still miss the gate it is supposed to drive through. Table~\ref{tab:map} keeps those classes in separate columns so a filled row can show that split. Collapsing them into one ``coloured'' count would hide it.
+
+Unknown is a decision, not a leftover class in the label file. Writing unknown, and keeping the LiDAR position, prefers a hole in the colouring over a hole in the geometry. The opposite policy, dropping any centroid the camera cannot explain, would make the map depend on the image field of view. The HAP sees cones the ZED never will, outside the band both sensors cover, and those cones are real boundaries when they are blue or yellow on a later pass. The history vote is what collects that later pass. A single-frame colour would have deleted them at the first unknown.
+
+Stereo ranging failed for a geometric reason, so the useful camera change is a larger baseline. From \eqref{eq:stereo}, at fixed focal length and fixed disparity noise, $\sigma_Z$ scales as $1/B$. A pair whose baseline is several times 120\,mm cuts the depth error by that same factor before any change in optics. Two monocular cameras on the nose or the side pods can be that pair. The original ZED cannot: its baseline is machined into the body.
+
+\subsection{What does not have to be rebuilt}
+A wider baseline would change the range measurement. It would not change the colour path. The detector, the five classes, the decision to keep an unmatched centroid as unknown, the history vote, and the four planners do not depend on whether $(x, y)$ came from a LiDAR centroid or from a disparity. What changes is the factor iSAM2 is given. Today the range is a Livox centroid, and its uncertainty does not grow with distance in the way a stereo range does. From \eqref{eq:stereo}, camera depth noise scales with $Z^2$. A camera range written into the same bearing-range factor, with the same covariance the LiDAR uses, would tell the optimiser the two sensors are equally sure once the cone is far away. That would repeat, inside the optimiser, the error the ZED trial already showed: a weak range treated as a position. If a Basler pair is ever scored against the Livox on one stint, the camera factor needs the range-dependent covariance, or it should stay out of the graph.
+
+The association would stay for a second reason. A nose-mounted pair colours cones only inside its own field of view. The HAP still returns cones the cameras never see, and those landmarks still arrive with no class. The history vote is what paints them when the car comes around. Replacing the Livox with a unit that measures colour on the return is the change that removes the projection, the margin, and the extrinsic from the colour path. Replacing the ZED with a wider pair is not that change. The pair is a candidate position sensor. The colour pipeline in Fig.~\ref{fig:pipeline} is the part that should survive it.
+
+The previous MMS camera node already did this with two Basler ace USB cameras, under the older ROS stack, and it was not rebuilt in ROS\,2. A software-trigger thread called \texttt{ExecuteSoftwareTrigger} on both cameras together, because a rolling pair of free-running shutters would have made the disparity meaningless. The left view was detected, a template match searched the right view for the same cone, and depth was $Z = f B / d$ from that disparity. Matches outside a near and far gate were dropped rather than published as cones. The trigger was software. Basler ace cameras also accept a hardware trigger on their I/O line, which fires both sensors from one electrical edge and removes the software loop, including its jitter. Hardware trigger is the version worth deploying. The old node shows the ranging method. It does not show that a wide baseline beats the Livox on cones, because that comparison was never run. Camera depth should be scored against LiDAR centroids on the same stint, and only then considered as a position. Until that score exists, SLAM should keep taking its positions from the LiDAR.
+
+The extrinsic is still a hand-measured TF, and Fig.~\ref{fig:lidar_overlay} shows why that is the association limit. Zhou, Li, and Kaess~\cite{zhou2018} fit this rig better than a plane-only checkerboard routine. A single pose of one board gives a plane correspondence and, because opposite edges are parallel and therefore redundant, two independent line correspondences. The plane and the two line directions constrain the rotation. The two non-parallel lines then constrain the translation, so one pose is algebraically enough, where plane-only methods need three. They also prove that a second board which is parallel and whose edges are parallel adds nothing. The practical instruction is the opposite of walking the target down the track: rotate the board close to the Livox, where the sparse scan still drops points on the edge, and change its orientation rather than its distance. For this stack the useful output is not even a metric rigid transform. Fusion only needs pixels to line up with boxes. Zhou's similarity form estimates a scale as well as a pose, which absorbs a badly measured board size and a LiDAR scale factor, and it is still solvable from one pose. That is the calibrator to implement. The acceptance test is the reprojection of LiDAR centroids into boxes on frames that were not used to fit the transform. Until that number exists, fusion quality and calibration quality cannot be separated.
+
+The timestamp queue is a compensation for two clocks that are not the same. Perception can see scans at the sensor's internal 100\,Hz and still release a motion-compensated cloud only every five scans. At 15\,fps the camera is often matching a centroid set from a different instant. Publishing clusters closer to the grab rate shrinks that gap, and it shrinks the ego-motion the yaw-rate warp has to remove between the cloud and the box. The queue should stay. Its job should shrink to a few frames of jitter, which is a different operating point from the one configured now.
+
+Segmentation is data-limited in a more ordinary way. SAM was used as an assistant, not as a detector. On a close cone the text prompt returned a mask that a reviewer could accept or paint over, and that was faster than drawing boxes from scratch. At the ranges where a cone is only a few pixels tall the same prompt grabbed asphalt, white lines, and the gap between two cones, and the mask stopped being a cone. Those frames were not corrected into a training set. There is therefore no range-labelled mask corpus, and a segmentation head trained on the close frames would be tested on a distribution it had never seen. European box labels were the workable substitute for detection, which is a weaker label than a mask and a complete one. A segmentation model needs new masks, collected with whatever camera replaces the ZED for distant cones, and a reviewer pass at those ranges. It is not a checkpoint away from the detector that is already on the car.
+
+Native-colour LiDAR would delete several boxes in Fig.~\ref{fig:pipeline} rather than improve them. The return would carry colour, so the projection, the margin test, the extrinsic, and the detector would no longer be on the path that paints a landmark. The colour history could stay, as a vote over noisy returns, or it could go, if the return's colour is stable. Either way the association problem this paper spent its method on would be the sensor's problem. Ouster announced that capability on the Rev8 digital family, including a Jetson path~\cite{ouster_rev8}. MMS asked the distributor for an OS0 Rev8 with 64 channels and RGB. The line item quoted back was an OS0 ultra-wide 64-channel Rev7 at AUD\,14{,}300 excluding GST, in correspondence with Ouster and Mangoesmapping between May and July 2026~\cite{ouster_quote}. The quote in hand is not a priced Rev8 colour sensor, and that Rev7 unit was not bought. The engineering case for native colour is that it removes the failure modes of Section~\ref{sec:results}. The procurement case is not open until a Rev8 RGB price is actually on a quote and a trial cloud has been compared, on the same lap, with the coloured array this pipeline already publishes.
+
+\subsection{How a filled row should be read}
+Table~\ref{tab:map} will be the first number this pipeline is judged on, and the columns are easy to misread if they are treated as detector outputs. They are not. A cone in that table has already survived the radial ground filter, the GPU clusterer, the area and aspect checks, the double-cone split, the correspondence gate in SLAM, and the history vote. A detection that never matched a centroid does not appear. A centroid that never matched a box appears once, as unknown. Splitting a joined pair raises the count by one relative to the clusterer. Rejecting a blob that is too long lowers it. The row is the map the planner was offered, which is the quantity the events actually use.
+
+The colour columns then separate three failures that one association percentage would mix. A stint with a high cone count, blue and yellow roughly even, and a small unknown count is a coloured track. Autocross can triangulate a centreline from the two sides, and trackdrive can lock that lap. A stint with a high cone count and a large unknown count is a geometric map the camera did not paint. Acceleration can still fit a straight from positions near the origin. Autocross cannot decide which triangles span the lane. That is a fusion failure or a field-of-view failure, and the sync diagnostic is what says which: a large stamp gap is lag, a small gap with boxes present and matches missing is the extrinsic. A stint whose blue and yellow counts are badly unbalanced, with unknown still small, is the dangerous case. The landmarks have colours, and many of those colours sit on the wrong side. The history vote was confident. The extrinsic, or a detector that swaps the two boundary classes, is where to look. The iSAM2 cost will not show it, because colour is not in the residual.
+
+Orange and large orange should stay small on an autocross or trackdrive row, and they should sit near the start. A large orange count scattered down the lap is not evidence of many timing gates. It is evidence that ordinary cones were labelled as the start class, which moves the gate the acceleration planner searches for. Large orange is its own column because the rules cone is physically larger and the detector treats it as its own class. Merging it into orange before the row is filled would hide that error.
+
+Association is reported beside the histogram rather than instead of it. It is the share of landmarks whose stored colour is not unknown. It says how much of the map received a class. It does not say the class was the right one. A row can score well on association and still be the unbalanced case above. Both numbers have to be copied from the same exported map, for a named log, after the vote. A hand-picked frame from Fig.~\ref{fig:lidar_overlay} is not a row.
+
+\balance
+\section{Conclusion}
+\label{sec:conclusion}
+
+The M25/M26 perception path now has a place to put cone colour. A TensorRT detector runs on the ZED left image in the same process that grabs the frame. LiDAR clustering, motion-compensated with the car's yaw rate, supplies the position. A timestamp queue and a pinhole projection copy class onto those positions, and SLAM keeps the colour that is seen most often before path planning reads the map. YOLO26n inference at 6.4\,ms mean shows that the detector fits the embedded budget. YOLOv8n and YOLO26n did not separate themselves on this scene, and RT-DETR never reached the car.
+
+The contribution is that pipeline, together with a clear negative result. Stereo depth from the ZED is the wrong range measurement for cones, and it is not part of the system SLAM uses. The same geometry says what to build next: a wider Basler pair, a one-pose extrinsic calibrator, a faster LiDAR publish, and, only if the price changes, a LiDAR that is already coloured.
+
+\section*{Acknowledgment}
+The authors thank Dr Binh Nguyen and Associate Professor Thanh Thi Nguyen for supervision, and the Monash Motorsport Autonomous Systems team for the car, the logs, and the integration work. Generative AI was used to draft and structure this paper. The measurements, engineering judgements, and final wording are the authors'.
+
+\begin{thebibliography}{99}
+
+\bibitem{fsrules}
+Formula Student Germany, ``Formula Student Rules 2024,'' Tech. Rep., 2024.
+
+\bibitem{amz_perception}
+Academic Motorsport Club Zurich, ``AMZ Driverless,'' 2024. [Online]. Available: \url{https://www.amzracing.ch}
+
+\bibitem{kaess2012}
+M. Kaess, H. Johannsson, R. Roberts, V. Ila, J. Leonard, and F. Dellaert, ``iSAM2: Incremental smoothing and mapping using the Bayes tree,'' \emph{Int. J. Robot. Res.}, vol. 31, no. 2, pp. 216--235, 2012.
+
+\bibitem{mms_lidar}
+Monash Motorsport, ``Autonomous perception stack documentation,'' Internal documentation, 2025.
+
+\bibitem{yolo}
+J. Redmon, S. Divvala, R. Girshick, and A. Farhadi, ``You only look once: Unified, real-time object detection,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2016, pp. 779--788.
+
+\bibitem{amz_yolo}
+Academic Motorsport Club Zurich, ``Camera-based cone detection,'' Formula Student Germany Autonomous Discipline, 2023.
+
+\bibitem{yolov8}
+G. Jocher, A. Chaurasia, and J. Qiu, ``Ultralytics YOLOv8,'' 2023. [Online]. Available: \url{https://github.com/ultralytics/ultralytics}
+
+\bibitem{yolo26}
+Ultralytics, ``YOLO26 end-to-end NMS-free detection,'' documentation, 2026. [Online]. Available: \url{https://docs.ultralytics.com/models/yolo26}
+
+\bibitem{rtdetr}
+Y. Zhao, W. Lv, S. Xu, J. Wei, G. Wang, Q. Dang, Y. Liu, and J. Chen, ``DETRs beat YOLOs on real-time object detection,'' \emph{arXiv:2304.08069}, 2023.
+
+\bibitem{resnet}
+K. He, X. Zhang, S. Ren, and J. Sun, ``Deep residual learning for image recognition,'' in \emph{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2016, pp. 770--778.
+
+\bibitem{hartley2004}
+R. Hartley and A. Zisserman, \emph{Multiple View Geometry in Computer Vision}, 2nd ed. Cambridge, U.K.: Cambridge Univ. Press, 2004.
+
+\bibitem{zed1}
+Stereolabs, ``ZED stereo camera datasheet,'' 2018. [Online]. Available: \url{https://www.stereolabs.com/zed/}
+
+\bibitem{basler}
+Basler AG, ``ace area scan cameras,'' product documentation, 2023. [Online]. Available: \url{https://www.baslerweb.com}
+
+\bibitem{zhou2018}
+L. Zhou, Z. Li, and M. Kaess, ``Automatic extrinsic calibration of a camera and a 3D LiDAR using line and plane correspondences,'' in \emph{Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS)}, 2018, pp. 5562--5569.
+
+\bibitem{zhang_calib}
+Z. Zhang, ``A flexible new technique for camera calibration,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol. 22, no. 11, pp. 1330--1334, Nov. 2000.
+
+\bibitem{sam}
+A. Kirillov \emph{et al.}, ``Segment anything,'' in \emph{Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV)}, 2023, pp. 4015--4026.
+
+\bibitem{fsoco}
+Curtin Motorsport, ``FSOCO European cone dataset,'' Roboflow Universe, 2024. [Online]. Available: \url{https://universe.roboflow.com/curtin-uni/fsoco-epxsa}
+
+\bibitem{livox_hap}
+Livox Technology, ``Livox HAP,'' product page, 2024. [Online]. Available: \url{https://www.livoxtech.com/hap}
+
+\bibitem{ouster_rev8}
+Ouster, ``Native color Rev8 digital LiDAR on NVIDIA Jetson,'' LinkedIn, 2026. [Online]. Available: \url{https://www.linkedin.com/posts/ouster_robotics-just-got-a-major-upgrade-weve-activity-7457422679969583105-34KC}
+
+\bibitem{ouster_quote}
+M. Poon and R. Valle, ``OS0 64-channel quotation for Monash Motorsport,'' private communication, May--July 2026. Quoted line item: Ouster OS0 ultra-wide 64-channel Rev7, AUD 14{,}300 excluding GST.
+
+\end{thebibliography}
+
+\end{document}
