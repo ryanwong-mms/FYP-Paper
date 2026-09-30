@@ -1,0 +1,12 @@
+\begin{tabular}{llrrrrrrrrrr}
+\toprule
+\textbf{Model} & \textbf{Runtime} & \textbf{AP} & \textbf{AP$_{50}$} & \textbf{AP$_{75}$} & \textbf{AP$_{S}$} & \textbf{AP$_{M}$} & \textbf{AP$_{L}$} & \textbf{AR$_{100}$} & \textbf{AR$_{S}$} & \textbf{AR$_{M}$} & \textbf{AR$_{L}$} \\
+\midrule
+yolo26n\_europe\_onnx & ONNX (CPU) & 0.496 & \textbf{0.772} & 0.524 & 0.218 & 0.652 & 0.819 & 0.563 & 0.327 & 0.710 & 0.868 \\
+yolo26n\_europe\_engine & TensorRT (GPU) & \textbf{0.497} & 0.772 & \textbf{0.526} & \textbf{0.219} & 0.653 & 0.820 & \textbf{0.568} & \textbf{0.332} & \textbf{0.714} & \textbf{0.869} \\
+yolov8n\_europe\_onnx & ONNX (CPU) & 0.492 & 0.754 & 0.522 & 0.197 & \textbf{0.658} & 0.839 & 0.525 & 0.259 & 0.698 & 0.864 \\
+yolov8n\_europe\_engine & TensorRT (GPU) & 0.492 & 0.754 & 0.522 & 0.197 & 0.658 & \textbf{0.839} & 0.525 & 0.259 & 0.698 & 0.864 \\
+22\_layer\_model\_onnx & ONNX (GPU) & 0.392 & 0.729 & 0.384 & 0.163 & 0.555 & 0.714 & 0.505 & 0.271 & 0.651 & 0.800 \\
+22\_layer\_model\_engine & TensorRT (GPU) & 0.392 & 0.728 & 0.383 & 0.163 & 0.555 & 0.714 & 0.505 & 0.271 & 0.651 & 0.801 \\
+\bottomrule
+\end{tabular}

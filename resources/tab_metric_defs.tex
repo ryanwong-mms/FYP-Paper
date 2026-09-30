@@ -1,0 +1,20 @@
+\begin{tabular}{ll}
+\toprule
+\textbf{Metric} & \textbf{Description} \\
+\midrule
+\multicolumn{2}{l}{\textbf{Average Precision (AP)}} \\
+AP & AP at IoU $=0.50{:}0.05{:}0.95$ \\
+AP$_{50}$ & AP at IoU $=0.50$ ($\sim$ PASCAL VOC mAP) \\
+AP$_{75}$ & AP at IoU $=0.75$ (strict metric) \\
+\multicolumn{2}{l}{\textbf{Average Precision Across Scales (box height $h$)}} \\
+AP$_{S}$ & AP for small (distant) cones: $h < 16$\,px \\
+AP$_{M}$ & AP for mid-range cones: $16 \le h < 48$\,px \\
+AP$_{L}$ & AP for large (near) cones: $h \ge 48$\,px \\
+\multicolumn{2}{l}{\textbf{Average Recall (AR)}} \\
+AR$_{100}$ & AR given 100 detections per image \\
+\multicolumn{2}{l}{\textbf{Average Recall Across Scales (box height $h$)}} \\
+AR$_{S}$ & AR for small (distant) cones: $h < 16$\,px \\
+AR$_{M}$ & AR for mid-range cones: $16 \le h < 48$\,px \\
+AR$_{L}$ & AR for large (near) cones: $h \ge 48$\,px \\
+\bottomrule
+\end{tabular}
