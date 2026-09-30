@@ -58,7 +58,7 @@ The contributions of this paper are:
 \item integration with the SLAM back end through a per-landmark colour history and an optional camera-confirmation cut-off for map insertion;
 \item a deployment-constrained comparison of four TensorRT detectors, including the NMS-free YOLO26n, timed within the full pipeline against the LiDAR-only baseline;
 \item a recording and replay toolchain that compresses camera logs by approximately $70\times$ while keeping them viewable in Foxglove; and
-\item a measured negative result for stereo ranging with the ZED, together with an analysis of automatic extrinsic calibration and of the cost of native-colour LiDAR.
+\item a ground-plane monocular ranging prototype that recovers cone \((x,y)\) from bounding-box geometry alone, together with a measured negative result for ZED stereo depth and an analysis of automatic extrinsic calibration and of the cost of native-colour LiDAR.
 \end{itemize}
 
 Section~\ref{sec:related} reviews the relevant literature, Section~\ref{sec:system} describes the system design and Sections~\ref{sec:detection} and~\ref{sec:fusion} detail the detector and the fusion method. Results are reported in Section~\ref{sec:results} and discussed in Section~\ref{sec:discussion}.
@@ -69,7 +69,7 @@ Section~\ref{sec:related} reviews the relevant literature, Section~\ref{sec:syst
 \subsection{Cone perception in Formula Student Driverless}
 Published FS driverless systems have converged on complementary sensing. The AMZ Driverless team at ETH Z\"urich described a pipeline with independent LiDAR and camera branches, in which LiDAR clusters provide cone positions and a monocular or stereo camera provides colour and additional detections~\cite{valls2018}. Their later full-system paper~\cite{kabzan2020} also describes estimating cone colour from the LiDAR intensity pattern of the cone stripes, an approach that depends on several returns falling on each stripe and therefore on a dense scan. Gosala~\emph{et al.}~\cite{gosala2019} extended this into a redundant architecture in which the LiDAR and camera pipelines operate independently, so that either can sustain the car if the other degrades.
 
-Camera-centric approaches estimate cone position from the image itself. Dhall~\emph{et al.}~\cite{dhall2019} regress keypoints on each detected cone and recover its 3D pose from a single image using the known cone geometry and Strobel~\emph{et al.}~\cite{strobel2020} combine a YOLO-style detector with keypoint regression to achieve low-latency monocular perception for MIT's driverless car. Monocular range estimates of this kind degrade with distance as the cone occupies fewer pixels, so they are generally paired with LiDAR or treated as a short-range complement. Training data for these methods is dominated by the FSOCO dataset~\cite{fsoco_paper}, a community-labelled collection of FS images with bounding boxes for each cone class, which MMS uses through a publicly hosted release~\cite{fsoco}.
+Camera-centric approaches estimate cone position from the image itself. Dhall~\emph{et al.}~\cite{dhall2019} regress keypoints on each detected cone and recover its 3D pose from a single image using the known cone geometry and Strobel~\emph{et al.}~\cite{strobel2020} combine a YOLO-style detector with keypoint regression to achieve low-latency monocular perception for MIT's driverless car. A simpler variant intersects the ray through the box base with a flat ground plane for bearing and scales range from the known cone height and apparent box height under the pinhole model; this avoids keypoint regression but assumes a level surface and accurate camera pitch. Monocular range estimates of either kind degrade with distance as the cone occupies fewer pixels, so they are generally paired with LiDAR or treated as a short-range complement. Training data for these methods is dominated by the FSOCO dataset~\cite{fsoco_paper}, a community-labelled collection of FS images with bounding boxes for each cone class, which MMS uses through a publicly hosted release~\cite{fsoco}.
 
 \subsection{Real-time object detection}
 One-stage convolutional detectors, beginning with YOLO~\cite{yolo}, predict boxes and classes in a single forward pass and dominate FS camera pipelines~\cite{strobel2020,kabzan2020}. Conventional YOLO models, including YOLOv8~\cite{yolov8}, produce many overlapping candidates per object and rely on non-maximum suppression (NMS) as a post-processing step to retain one. NMS is sequential, data-dependent and difficult to accelerate on a GPU. YOLOv10~\cite{yolov10} introduced consistent dual label assignment so that a one-to-one head can be trained to emit a single box per object, removing NMS from inference; YOLO26~\cite{yolo26} adopts this end-to-end design for edge deployment. Transformer detectors such as DETR~\cite{detr} and the real-time RT-DETR~\cite{rtdetr} are also NMS-free by construction and achieve strong results on general benchmarks, but they depend on attention operators whose support in embedded inference runtimes is less mature than for convolutions. Residual networks~\cite{resnet} remain a common backbone for compact, task-specific models. The literature largely ranks detectors by mean average precision (mAP) on desktop GPUs; far less evidence exists on which detectors can actually be compiled and executed at frame rate on the embedded hardware used by student teams, which is the constraint that governs this work.
@@ -229,8 +229,33 @@ Intrinsics were obtained with Zhang's checkerboard method~\cite{zhang_calib}, so
 \subsection{Recording, replay and run diagnostics}
 Development of the fusion node depends on being able to record and replay camera data alongside the LiDAR, but uncompressed images amount to approximately 7\,GB/min at 1080p and 15\,fps and approximately 15\,GB/min at 720p and 60\,fps, which saturates storage and competes with the detector for memory bandwidth. Two compressed paths were therefore implemented. First, the ZED SDK records a Stereolabs Video (SVO) file during the grab using its H.264 hardware encoder~\cite{h264}, entirely outside DDS. Second, the colour and debug images are published as H.264 \texttt{CompressedVideo} through the Foxglove image transport, so that MCAP bags (Foxglove's timestamped log format) and Foxglove clients receive and decode video rather than raw frames. Foxglove requires every packet to be independently decodable, so the group-of-pictures length is set to one, with an upper target of 20\,Mbit/s (about 150\,MB/min); this trades some compression for random seeking within a recording. A conversion script replays an SVO through the camera node in real time while recording the live topics into an MCAP bag, which converts a training clip into a ROS\,2 bag with the same topics a track session would publish.
 
-\subsection{Three-dimensional fusion experiment}
-Late fusion was also prototyped. The ZED depth cloud was cropped to each bounding box and filtered by hue and saturation around the predicted cone colour, producing a camera-side 3D cluster to compare against the LiDAR centroid. This experiment is reported in Section~\ref{sec:results}; it does not form part of the operating pipeline in Fig.~\ref{fig:pipeline}.
+\subsection{Monocular ground-plane projection}
+Alongside LiDAR--camera fusion, a ground-plane projection was implemented in the same camera node to recover cone positions from detections alone, without stereo disparity or LiDAR geometry. Fig.~\ref{fig:homography} summarises the geometry. From the pinhole model, a base pixel $(u, v_b)$ defines a ray through
+\begin{equation}
+\frac{X}{Z} = x_n = \frac{u-c_x}{f_x}, \qquad \frac{Y}{Z} = y_n = \frac{v_b-c_y}{f_y}.
+\label{eq:pinhole-ray}
+\end{equation}
+Intersecting that ray with a flat ground plane at camera height $h_{\mathrm{cam}}$ and pitch $\theta$ gives the optical-axis depth
+\begin{equation}
+Z = \frac{h_{\mathrm{cam}}}{\sin\theta + \cos\theta\, y_n},
+\label{eq:ground}
+\end{equation}
+and the corresponding body-frame bearing $(x, y) = \bigl(Z(\cos\theta - \sin\theta\, y_n),\,-Z x_n\bigr)$ ($x$ forward, $y$ left). The ground intersection is only a first approximation of range: depth from~\eqref{eq:ground} depends on the pitch and camera height, so a small pitch error displaces distant cones by many metres. Published range is therefore taken from the known cone height $H$ and measured box height $h_{\mathrm{box}}$,
+\begin{equation}
+Z_H = \frac{f_y H}{h_{\mathrm{box}}} ,
+\label{eq:pinhole-range}
+\end{equation}
+by scaling the ground intersection along the same ray to depth $Z_H$. Only the resulting $(x, y)$ are published and treated as a point on the ground plane, so the map still places the cone on the track even when $Z_H \neq Z$ and the ray point is not itself on the plane. Box heights are tracked across frames and averaged over seven matches before ranging. Table~\ref{tab:range} compares the projection with LiDAR with no minimum box height: once the mean box falls to about 18\,px the planar error leaves the 1--2\,m band and keeps growing, so detections shorter than 18\,px are discarded. The projection was designed to serve as an independent camera range that could check the LiDAR position or replace it. However, Section~\ref{sec:results} shows that it is not consistent enough to be viable at longer range: the error leaves the 1--2\,m band beyond about 25\,m, and discarding boxes shorter than 18\,px removes those distant cones. Perception would then cover only a small fraction of the LiDAR's range, so the projection does not form part of the operating pipeline in Fig.~\ref{fig:pipeline}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{./resources/homography.pdf}
+\caption{Side view of monocular ground-plane ranging. The ray through $v_b$ meets the ground at optical depth $Z$~\eqref{eq:ground} (blue). Scaling to $Z_H=f_y H/h_{\mathrm{box}}$~\eqref{eq:pinhole-range} moves along the same ray (red); only the resulting $(x,y)$ are published as a ground-plane position.}
+\label{fig:homography}
+\end{figure}
+
+\subsection{Stereo depth experiment}
+As a second camera-only baseline, the ZED depth cloud was cropped to each bounding box and filtered by hue and saturation around the predicted cone colour, producing a camera-side 3D cluster to compare against the LiDAR centroid. This experiment is also reported in Section~\ref{sec:results}.
 
 \section{Results}
 \label{sec:results}
@@ -302,8 +327,41 @@ Inspection of the recorded runs identified four distinct failure modes. First, a
 \label{fig:fov_compare}
 \end{figure}
 
-\subsection{Stereo depth from the ZED}
-In the three-dimensional experiment, colour-filtered ZED depth clusters were compared with the corresponding LiDAR centroids. With $B = 120$\,mm in~\eqref{eq:stereo}, the depth estimates at competition ranges were too dispersed to place a cone reliably within the spacing permitted by the rules and substantially worse than the LiDAR. The camera clusters were therefore not used as positions and the operating system relies exclusively on two-dimensional fusion. This is a geometric limitation of the sensor's baseline rather than of the software and it directly motivates the wide-baseline alternative in Section~\ref{sec:discussion}.
+\subsection{Camera-side ranging experiments}
+Two camera-only methods for cone position were evaluated beside the operating 2D fusion pipeline.
+
+\emph{Ground-plane projection.} Table~\ref{tab:range} compares the projected $(x,y)$ with LiDAR, so the short-box tail is visible. Mean planar error is 0.69\,m inside 5\,m and stays between 1.2\,m and 2.0\,m out to 25\,m, while the mean box height falls from 137\,px to 23\,px. Past that point the error follows the shrinking box: 3.24\,m at 25--30\,m (21\,px), 4.63\,m at 30--40\,m (18\,px) and 9.88\,m at 40--60\,m (16\,px). The last bin contains only three comparisons, but it continues the same trend. Fig.~\ref{fig:projection} shows the same comparison in the vehicle frame: nearby projections lie beside the LiDAR centroids, but further cones are no longer distinguished, so the distant cones through the turn are all placed along the 25--30\,m range and the map does not follow the track. A one-pixel change in $h_{\mathrm{box}}$ in~\eqref{eq:pinhole-range} moves the published range by metres. Past about 25\,m the error is no longer viable, hence this results in discarding boxes shorter than 18\,px to remove those distant, inaccurate cones, but this means the projection would cover only a small fraction of the LiDAR's range. That is why it was not used to validate or replace the LiDAR position. It remains a lightweight diagnostic and bag-replay path.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.72\columnwidth]{./resources/ground_plane_projection.png}
+\caption{Ground-plane projection in the vehicle frame; the arrow is the vehicle heading. Coloured markers are the projected cones and grey markers are the LiDAR centroids. Nearby projections lie beside the corresponding LiDAR cones. Further cones are no longer distinguished, so the distant cones through the turn are all placed along the 25--30\,m range and the resulting map does not follow the track.}
+\label{fig:projection}
+\end{figure}
+
+\begin{table}[!t]
+\caption{Ground-plane projection against LiDAR by range, with the 18\,px cutoff disabled (m, mean). N is the number of comparisons; box height is the mean detection height in pixels.}
+\label{tab:range}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lrrr}
+\toprule
+\textbf{Range} & \textbf{N} & \textbf{Error} & \textbf{Box h} \\
+\midrule
+0--5 & 1377 & 0.69 & 137 \\
+5--10 & 5065 & 1.28 & 73 \\
+10--15 & 4975 & 1.22 & 43 \\
+15--20 & 6239 & 1.56 & 29 \\
+20--25 & 6682 & 2.00 & 23 \\
+25--30 & 3259 & 3.24 & 21 \\
+30--40 & 456 & 4.63 & 18 \\
+40--60 & 3 & 9.88 & 16 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\emph{Stereo depth from the ZED.} Colour-filtered ZED depth clusters were compared with the corresponding LiDAR centroids. With $B = 120$\,mm in~\eqref{eq:stereo}, the depth estimates at competition ranges were too dispersed to place a cone reliably within the spacing permitted by the rules and substantially worse than the LiDAR. Both camera-only paths were therefore rejected for map insertion; the operating system relies exclusively on 2D fusion for position. Stereo fails from baseline geometry; ground-plane projection fails from pitch/ground assumptions and box-height noise.
 
 \subsection{Recording rate}
 Uncompressed image traffic at 1080p and 15\,fps was approximately 7\,GB/min. The H.264 paths (SVO on disk and \texttt{CompressedVideo} in MCAP bags) reduced this to approximately 100\,MB/min at the same resolution and rate, a reduction of approximately $70\times$, while Foxglove continued to decode the stream at nearly full resolution. At the current 720p and 60\,fps configuration, uncompressed traffic rises to approximately 15\,GB/min, whereas the encoded stream remains bounded at approximately 150\,MB/min by the 20\,Mbit/s bitrate target. This result concerns logging and remote viewing; it does not change detection latency, but it removed image transport as a source of contention on the Orin during development.
@@ -352,7 +410,7 @@ The quantity that ultimately determines planning quality is the coloured map rat
 \subsection{Interpretation of results}
 The timing results support the gap stated in Section~\ref{sec:related}: whether a detector can run at frame rate on embedded hardware, rather than its benchmark mAP, is the decisive selection criterion for FS perception. RT-DETR is NMS-free and competitive on general benchmarks~\cite{rtdetr} and compiled to a TensorRT engine, yet its inference on the Orin was slower than that of YOLO26n, whereas the nano convolutional models fit comfortably within the budget once compiled with TensorRT. Among the deployable models, YOLO26n offered the best balance: its detections matched or exceeded those of YOLOv8n on the benchmark frame and its NMS-free head removed the only data-dependent post-processing step. These results are consistent with the motivation for end-to-end detectors in~\cite{yolov10}, but indicate that on sparse cone scenes the benefit is almost entirely in latency rather than accuracy.
 
-The fusion design follows the PointPainting principle~\cite{vora2020} but at the level of cluster centroids and the results support two design decisions. First, publishing unmatched centroids as unknown, rather than deleting them, prefers a gap in colour over a gap in geometry; combined with the colour history, this allows cones outside the camera's field of view (Fig.~\ref{fig:fov_compare}) to be coloured on a later pass. Second, the camera cut-off provides false-positive rejection without discarding geometry prematurely (Fig.~\ref{fig:camera_cutoff}), addressing the LiDAR-only weakness identified at the outset. The principal limitation is that the extrinsic calibration is hand-measured, so the association tolerance must be generous and this same tolerance permits the wrong-neighbour failure. The stereo experiment reproduces, on MMS hardware, the range limitation reported for camera-based ranging in the FS literature~\cite{strobel2020,dhall2019}.
+The fusion design follows the PointPainting principle~\cite{vora2020} but at the level of cluster centroids and the results support two design decisions. First, publishing unmatched centroids as unknown, rather than deleting them, prefers a gap in colour over a gap in geometry; combined with the colour history, this allows cones outside the camera's field of view (Fig.~\ref{fig:fov_compare}) to be coloured on a later pass. Second, the camera cut-off provides false-positive rejection without discarding geometry prematurely (Fig.~\ref{fig:camera_cutoff}), addressing the LiDAR-only weakness identified at the outset. The principal limitation is that the extrinsic calibration is hand-measured, so the association tolerance must be generous and this same tolerance permits the wrong-neighbour failure. The camera-side ranging experiments reproduce, on MMS hardware, the range limitations reported for monocular and stereo perception in the FS literature~\cite{strobel2020,dhall2019}: stereo depth failed because of the ZED baseline, while ground-plane projection remained usable only while the box was still tens of pixels high (Table~\ref{tab:range}).
 
 \subsection{Limitations and sources of error}
 Several results remain incomplete and these are stated explicitly to avoid overclaiming. Held-out mAP for the four TensorRT models, the reprojection error of the extrinsic, a quantified false-positive rate relative to the LiDAR-only baseline and the map-level counts in Table~\ref{tab:map} have not yet been measured. The detection benchmark uses a single frame and all training used European data, so performance under Australian lighting and on other circuits is supported only qualitatively. Colour is not part of the iSAM2 residual, so a systematically wrong colour cannot be detected from the optimisation cost and must instead be identified from the colour distribution in the map.
@@ -378,7 +436,7 @@ No MMS-specific fine-tuning was performed. The test area is small, so after one 
 
 This paper presented a camera--LiDAR colour fusion pipeline for the MMS M25/M26 driverless vehicles, implemented as ROS\,2 nodes on a Jetson Orin. A TensorRT detector operating in the same process as the camera grab classifies cones in the left ZED image; LiDAR clustering supplies their positions after motion compensation from state estimation; and a timestamp-keyed circular queue, pinhole projection and margin-based one-to-one association transfer colour onto those positions. SLAM accumulates a colour history for each landmark and can require camera confirmation before a LiDAR cone enters the map, so that path planning receives a coloured track. TensorRT reduced YOLO26n inference by approximately a factor of four, the fused pipeline operated within the 100\,ms budget and YOLO26n detected as many cones as YOLO26s and more than YOLOv8n, on the benchmark frame, while its NMS-free head reduced post-processing by a factor of ten. H.264 recording reduced camera logs by approximately $70\times$.
 
-The work also establishes a clear negative result: the ZED's 120\,mm baseline cannot provide usable cone ranges at competition distances, so the LiDAR must remain the source of position. The same analysis identifies the next steps, namely a hardware-triggered wide-baseline camera pair, single-pose automatic extrinsic calibration, a higher LiDAR cluster rate and, should its cost become justifiable, a LiDAR that measures colour natively. Together, these results show that colour-aware perception can be added to an existing LiDAR pipeline in real time and provide the coloured map on which colour-aware path planning can be built.
+The work also establishes clear negative results for camera-only ranging: ZED stereo depth is too dispersed at competition distances, and ground-plane projection, although cheap and fast, assumes a level surface and inherits every detector error as geometry. LiDAR must therefore remain the source of position. The same analysis identifies the next steps, namely a hardware-triggered wide-baseline camera pair, single-pose automatic extrinsic calibration, a higher LiDAR cluster rate and, should its cost become justifiable, a LiDAR that measures colour natively. Together, these results show that colour-aware perception can be added to an existing LiDAR pipeline in real time and provide the coloured map on which colour-aware path planning can be built.
 
 \section*{Acknowledgment}
 We would like to thank Dr Binh Nguyen and Associate Professor Thanh Thi Nguyen for their supervision and the Monash Motorsport Autonomous Systems team for integration support with both last and this year's car, M25 and M26, respectively. Generative AI was used to assist with drafting and structuring this paper.
