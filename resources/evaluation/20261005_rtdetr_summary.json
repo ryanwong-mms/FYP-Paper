@@ -1,0 +1,99 @@
+{
+  "created_at": "2026-10-05 15:39:13",
+  "python": "3.12.3 (main, Mar 23 2026, 19:04:32) [GCC 13.3.0]",
+  "platform": "Linux-6.8.12-1021-tegra-aarch64-with-glibc2.39",
+  "device": "0",
+  "limit": null,
+  "warmup": 3,
+  "iterations": 3,
+  "datasets_config": "/mms_ws2/src/mms_perception/scripts/evaluation/datasets.yaml",
+  "models_config": "/mms_ws2/src/mms_perception/scripts/evaluation/models.yaml",
+  "output_dir": "/mms_ws2/src/mms_perception/scripts/evaluation/outputs/20261005_153041",
+  "datasets": [
+    {
+      "id": "europe_2026_03_29_test",
+      "name": "Europe 2026-03-29 test split",
+      "images": 1255,
+      "ground_truth": 23090,
+      "classes": {
+        "0": "blue_cone",
+        "1": "large_orange_cone",
+        "2": "orange_cone",
+        "3": "unknown_cone",
+        "4": "yellow_cone"
+      },
+      "common_classes": [
+        "blue_cone",
+        "large_orange_cone",
+        "orange_cone",
+        "unknown_cone",
+        "yellow_cone"
+      ]
+    },
+    {
+      "id": "europe_2026_03_29_valid",
+      "name": "Europe 2026-03-29 valid split",
+      "images": 1254,
+      "ground_truth": 21309,
+      "classes": {
+        "0": "blue_cone",
+        "1": "large_orange_cone",
+        "2": "orange_cone",
+        "3": "unknown_cone",
+        "4": "yellow_cone"
+      },
+      "common_classes": [
+        "blue_cone",
+        "large_orange_cone",
+        "orange_cone",
+        "unknown_cone",
+        "yellow_cone"
+      ]
+    }
+  ],
+  "models": [
+    {
+      "id": "rt_detr_engine",
+      "family": "ultralytics_rtdetr",
+      "weights": "/mms_ws2/src/mms_camera/models/rtdetr-l.engine",
+      "imgsz": 1280,
+      "inference_conf": 0.001,
+      "metric_conf": 0.25,
+      "metric_conf_policy": "ap_precision_recall_f1_filtered",
+      "class_names": [
+        "blue_cone",
+        "large_orange_cone",
+        "orange_cone",
+        "unknown_cone",
+        "yellow_cone"
+      ]
+    }
+  ],
+  "size_bins": {
+    "small": {
+      "max_area": 1024
+    },
+    "medium": {
+      "min_area": 1024,
+      "max_area": 9216
+    },
+    "large": {
+      "min_area": 9216
+    }
+  },
+  "size_bins_height": {
+    "small": [
+      0.0,
+      16.0
+    ],
+    "medium": [
+      16.0,
+      48.0
+    ],
+    "large": [
+      48.0,
+      null
+    ]
+  },
+  "failures": []
+}

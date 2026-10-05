@@ -1,0 +1,3 @@
+model_id,dataset_id,error
+rt_detr_onnx,*,"RuntimeError(""could not find a obj output among ['output0']; set obj_output explicitly in the model config"")"
+rt_detr_engine,*,"RuntimeError(""could not find a obj output among ['output0']; set obj_output explicitly in the model config"")"
