@@ -1,5 +1,5 @@
 {
-  "created_at": "2026-10-05 15:39:13",
+  "created_at": "2026-10-06 15:17:45",
   "python": "3.12.3 (main, Mar 23 2026, 19:04:32) [GCC 13.3.0]",
   "platform": "Linux-6.8.12-1021-tegra-aarch64-with-glibc2.39",
   "device": "0",
@@ -8,7 +8,7 @@
   "iterations": 3,
   "datasets_config": "/mms_ws2/src/mms_perception/scripts/evaluation/datasets.yaml",
   "models_config": "/mms_ws2/src/mms_perception/scripts/evaluation/models.yaml",
-  "output_dir": "/mms_ws2/src/mms_perception/scripts/evaluation/outputs/20261005_153041",
+  "output_dir": "/mms_ws2/src/mms_perception/scripts/evaluation/outputs/20261006_151256",
   "datasets": [
     {
       "id": "europe_2026_03_29_test",
@@ -56,7 +56,7 @@
       "id": "rt_detr_engine",
       "family": "ultralytics_rtdetr",
       "weights": "/mms_ws2/src/mms_camera/models/rtdetr-l.engine",
-      "imgsz": 1280,
+      "imgsz": 640,
       "inference_conf": 0.001,
       "metric_conf": 0.25,
       "metric_conf_policy": "ap_precision_recall_f1_filtered",

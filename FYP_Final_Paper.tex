@@ -30,7 +30,7 @@
 
 \begin{document}
 
-\title{Camera--LiDAR Colour Fusion for Cone Perception in Formula Student Driverless Racing}
+\title{Camera--LiDAR Fusion for Perception in Formula Student Driverless Racing}
 
 \author{
 \IEEEauthorblockN{Ian Nguyen and Ryan Wong}
@@ -44,7 +44,7 @@ Clayton, VIC 3800, Australia
 \maketitle
 
 \begin{abstract}
-LiDAR-only perception in Formula Student Driverless racing locates track cones precisely, but cannot identify whether a cone marks the left (blue) or right (yellow) boundary. On Monash Motorsport's M25/M26 vehicles, the existing pipeline converts Livox HAP LiDAR point clouds into metric cone positions in approximately 11\,ms, but provides no colour. This paper presents an asymmetric object-level camera--LiDAR fusion pipeline, implemented as C++ nodes in the Robot Operating System~2 (ROS\,2), that attaches camera-derived colour classes to LiDAR cone centroids before they reach graph-based Simultaneous Localisation and Mapping (SLAM). Four detectors (a custom residual network, YOLOv8n, YOLO26n and RT-DETR) were trained on the FSOCO European cone dataset and deployed with NVIDIA TensorRT on a Jetson Orin; YOLO26n was selected, with TensorRT reducing its inference from 66.6\,ms on the CPU (ONNX) to 2.6\,ms on the GPU. Timestamped cluster centroids are buffered in a circular queue, matched to each camera frame, motion-compensated, projected through the calibrated camera model and associated one-to-one with bounding boxes, while published positions remain the LiDAR estimate. SLAM resolves each landmark's colour from its observation history and can withhold a LiDAR cone from the map until the camera confirms it. In the camera node, detection took 2.2\,ms and fusion 0.3\,ms per centroid set, so the fused system remained well within the team's 100\,ms perception budget. On a labelled skidpad frame, YOLO26n detected 30 of 34 cones against 28 for YOLOv8n, and on FSOCO it achieved the highest AP and small-cone recall. H.264 encoding also reduced camera logging by approximately $70\times$. These results show that colour-aware cone perception can be added to an existing LiDAR pipeline in real time.
+LiDAR-only perception in Formula Student Driverless racing locates track cones precisely, but cannot identify whether a cone marks the left (blue) or right (yellow) boundary. On Monash Motorsport's M25/M26 vehicles, the existing pipeline converts Livox HAP LiDAR point clouds into metric cone positions in approximately 11\,ms, but provides no colour. This paper presents an asymmetric object-level camera--LiDAR fusion pipeline, implemented as C++ nodes in the Robot Operating System~2 (ROS\,2), that attaches camera-derived colour classes to LiDAR cone centroids before they reach graph-based Simultaneous Localisation and Mapping (SLAM). Four detectors (a custom residual network, YOLOv8n, YOLO26n and RT-DETR-L) were trained on the FSOCO European cone dataset and deployed with NVIDIA TensorRT on a Jetson Orin; YOLO26n was selected, with TensorRT reducing its inference from 66.6\,ms on the CPU (ONNX) to 2.6\,ms on the GPU. Timestamped cluster centroids are buffered in a circular queue, matched to each camera frame, motion-compensated, projected through the calibrated camera model and associated one-to-one with bounding boxes, while published positions remain the LiDAR estimate. SLAM resolves each landmark's colour from its observation history and can withhold a LiDAR cone from the map until the camera confirms it. In the camera node, detection took 2.2\,ms and fusion 0.3\,ms per centroid set, so the fused system remained well within the team's 100\,ms perception budget. On FSOCO, YOLO26n came within 0.011 AP of the larger RT-DETR-L at a quarter of its inference time, and on a labelled skidpad frame it detected 30 of 34 cones against 28 for YOLOv8n. H.264 encoding also reduced camera logging by approximately $70\times$. These results show that colour-aware cone perception can be added to an existing LiDAR pipeline in real time.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -183,7 +183,7 @@ An optional \emph{camera cut-off} keeps a LiDAR cone in the local candidate map,
 \label{sec:detection}
 
 \subsection{Detector candidates and deployment}
-Candidate detectors were restricted to those that could be compiled to a TensorRT engine on the Orin. Because an engine is specific to the GPU architecture and library version, each model was exported to the Open Neural Network Exchange (ONNX) format and compiled on the vehicle. Four models met this requirement: a custom 22-layer residual network (ResNet-22) designed for the cone classes, YOLOv8n, YOLO26n and RT-DETR-L~\cite{rtdetr}, all with a $640\times640$ input and loaded in the camera process. RT-DETR-L compiled but \tbd{ran slower than YOLO26n} (Table~\ref{tab:timing}), and YOLO26n was selected for the operating pipeline. Larger variants (YOLOv8s and YOLO26s) approximately doubled inference time without detecting additional cones (Table~\ref{tab:bench}), so the nano models were retained. YOLOv8n requires NMS, whereas YOLO26n emits final boxes directly~\cite{yolo26}; since FS cones are small and rarely overlap, the two are expected to differ mainly in post-processing time rather than accuracy.
+Candidate detectors were restricted to those that could be compiled to a TensorRT engine on the Orin. Because an engine is specific to the GPU architecture and library version, each model was exported to the Open Neural Network Exchange (ONNX) format and compiled on the vehicle. Four models met this requirement: a custom 22-layer residual network (ResNet-22) designed for the cone classes, YOLOv8n, YOLO26n and RT-DETR-L~\cite{rtdetr}, all with a $640\times640$ input and loaded in the camera process. RT-DETR-L compiled, but its engine took four times as long as YOLO26n's (Table~\ref{tab:timing}), and YOLO26n was selected for the operating pipeline. Larger variants (YOLOv8s and YOLO26s) approximately doubled inference time without detecting additional cones (Table~\ref{tab:bench}), so the nano models were retained. YOLOv8n requires NMS, whereas YOLO26n emits final boxes directly~\cite{yolo26}; since FS cones are small and rarely overlap, the two are expected to differ mainly in post-processing time rather than accuracy.
 
 \subsection{Training data and annotation}
 Labels were first generated from MMS footage with the Segment Anything Model (SAM)~\cite{sam}, prompted with text in Roboflow. This was effective on nearby cones (Fig.~\ref{fig:driven_frame}), but at range the masks broke up and absorbed asphalt, painted lines and the gaps between cones, so a range-complete segmentation dataset could not be recovered. Detectors were therefore trained on the pre-annotated FSOCO European dataset~\cite{fsoco_paper,fsoco}, which covers the blue, yellow, orange and large orange classes, with MMS imagery reserved to test transfer to Australian cones and this camera.
@@ -264,7 +264,7 @@ As a second camera-only baseline, the ZED depth cloud was cropped to each boundi
 \label{sec:results}
 
 \begin{table}[!t]
-\caption{Detector inference time on the Jetson Orin over 2{,}509 FSOCO images (ms), and model file size (MB). ONNX rows ran on the CPU except $^{\dagger}$, which used the ONNX Runtime GPU provider. Red values are placeholders.}
+\caption{Detector inference time on the Jetson Orin over 2{,}509 FSOCO images (ms), and model file size (MB). ONNX rows ran on the CPU except $^{\dagger}$, which used the ONNX Runtime GPU provider. RT-DETR-L was evaluated only as a TensorRT engine.}
 \label{tab:timing}
 \centering
 \footnotesize
@@ -278,22 +278,21 @@ As a second camera-only baseline, the ZED depth cloud was cropped to each boundi
 YOLO26n & 66.6 & 128.0 & 9.3 & 2.59 & 2.62 & 8.0 & $25.7\times$ \\
 YOLOv8n & 64.1 & 105.6 & 11.7 & 2.26 & 2.63 & 8.4 & $28.4\times$ \\
 ResNet-22$^{\dagger}$ & 255.9 & 314.8 & 11.6 & 4.95 & 6.45 & 6.8 & $51.7\times$ \\
-RT-DETR-L & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} \\
+RT-DETR-L & -- & -- & -- & 10.53 & 10.85 & 64.5 & -- \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \begin{table}[!t]
-\caption{Skidpad frame benchmark, 34 labelled cones, CPU runtime (100-run mean). Red values are placeholders.}
+\caption{Skidpad frame benchmark, 34 labelled cones, CPU runtime (100-run mean). Inf.\ and Post are the inference and post-processing time per frame.}
 \label{tab:bench}
 \centering
 \footnotesize
 \setlength{\tabcolsep}{4.5pt}
 \begin{tabular}{lrrrrrr}
 \toprule
-\textbf{Model} & \textbf{TP} & \textbf{FP} & \textbf{FN} & \textbf{Recall} & \textbf{Inf.} & \textbf{Post} \\
+\textbf{Model} & \textbf{TP} & \textbf{FP} & \textbf{FN} & \textbf{Recall} & \textbf{Inf. (ms)} & \textbf{Post (ms)} \\
 \midrule
-ResNet-22 & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{14.7} & \tbd{--} \\
 YOLOv8n & 28 & 1 & 6 & 0.82 & 31.8 & 3.54 \\
 YOLO26n & 30 & 1 & 4 & 0.88 & 25.9 & 0.37 \\
 YOLOv8s & 28 & 2 & 6 & 0.82 & 72.6 & 4.04 \\
@@ -303,7 +302,7 @@ YOLO26s & 30 & 2 & 4 & 0.88 & 52.7 & 0.40 \\
 \end{table}
 
 \begin{table}[!t]
-\caption{Per-stage processing time in the camera node on the Jetson Orin (ms), with the grab loop and fusion running together. The grab loop ran the YOLOv8n TensorRT engine over 4{,}899 frames; the debug image was rendered for 4{,}676 of them. Fusion stages are per LiDAR centroid set (775 sets). Node totals count one fusion pass per frame, and their percentiles assume the two loops are independent.}
+\caption{Per-stage processing time in the camera node on the Jetson Orin (ms), with the grab loop and fusion running together. The grab loop ran the YOLO26n TensorRT engine over 4{,}470 frames; the debug image was rendered for 4{,}045 of them. Fusion stages are per LiDAR centroid set (752 sets).}
 \label{tab:pipeline}
 \centering
 \footnotesize
@@ -313,40 +312,37 @@ YOLO26s & 30 & 2 & 4 & 0.88 & 52.7 & 0.40 \\
 \textbf{Stage} & \textbf{Mean} & \textbf{p95} & \textbf{p99} \\
 \midrule
 \multicolumn{4}{l}{\textbf{Grab loop (per frame)}} \\
-ZED grab (blocking) & 17.32 & 32.24 & 33.18 \\
-Retrieve and GPU copy & 0.59 & 1.06 & 1.97 \\
-Pre-processing (pack, letterbox) & 0.27 & 0.50 & 1.87 \\
-TensorRT execution & 1.68 & 1.75 & 2.15 \\
-Output copy to host & 0.07 & 0.10 & 0.15 \\
-Decode and NMS & 0.14 & 0.24 & 0.33 \\
-Publish detections & 0.15 & 0.24 & 0.31 \\
-Debug image & 1.79 & 2.61 & 3.47 \\
+ZED grab (blocking) & 16.82 & 31.62 & 33.02 \\
+Retrieve and GPU copy & 1.40 & 2.12 & 2.81 \\
+Pre-processing (pack, letterbox) & 0.30 & 0.67 & 2.08 \\
+TensorRT execution & 1.87 & 1.97 & 2.52 \\
+Output copy to host & 0.05 & 0.07 & 0.10 \\
+Decode (no NMS) & 0.03 & 0.05 & 0.15 \\
+Publish detections & 0.15 & 0.25 & 0.34 \\
+Debug image & 1.80 & 2.59 & 3.36 \\
 \midrule
 \multicolumn{4}{l}{\textbf{Fusion (per centroid set)}} \\
-Centroid callback & 0.05 & 0.18 & 0.34 \\
+Centroid callback & 0.05 & 0.16 & 0.30 \\
 Projection & 0.02 & 0.02 & 0.04 \\
-Association & 0.05 & 0.08 & 0.14 \\
-Publish fused cones & 0.20 & 0.36 & 0.60 \\
+Association & 0.05 & 0.09 & 0.17 \\
+Publish fused cones & 0.22 & 0.38 & 0.71 \\
 \midrule
 \multicolumn{4}{l}{\textbf{Camera node total}} \\
-Grab loop excluding ZED grab & 4.67 & 6.12 & 7.18 \\
-Fusion & 0.32 & 0.64 & 0.98 \\
-\cmidrule(l){1-4}
-Node processing & 4.99 & 6.47 & 7.55 \\
-Node period including ZED grab & 22.31 & 37.00 & 38.78 \\
+Grab loop excluding ZED grab & 5.43 & 7.10 & 8.02 \\
+Fusion & 0.34 & 0.68 & 1.16 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \subsection{Detector and pipeline latency}
-Table~\ref{tab:timing} reports inference time on the Orin over the 2{,}509 FSOCO images used for the accuracy evaluation in Section~\ref{sec:accuracy}. YOLO26n averaged 66.6\,ms (95th percentile 128.0\,ms) on the ONNX CPU runtime and 2.59\,ms (2.62\,ms) as a TensorRT engine, a reduction of approximately $26\times$ that also removed almost all run-to-run variation. Without TensorRT, the detector alone would exceed the 16.7\,ms frame period at 60\,fps several times over. YOLOv8n was marginally faster (2.26\,ms), but these times exclude post-processing, where NMS adds its cost (Table~\ref{tab:bench}). ResNet-22 was the slowest of the convolutional engines (4.95\,ms), despite producing the smallest file. \tbd{RT-DETR-L averaged --\,ms (95th percentile --\,ms), [comparison with YOLO26n and the 16.7\,ms frame period].}
+Table~\ref{tab:timing} reports inference time on the Orin over the 2{,}509 FSOCO images used for the accuracy evaluation in Section~\ref{sec:accuracy}. YOLO26n averaged 66.6\,ms (95th percentile 128.0\,ms) on the ONNX CPU runtime and 2.59\,ms (2.62\,ms) as a TensorRT engine, a reduction of approximately $26\times$ that also removed almost all run-to-run variation. Without TensorRT, the detector alone would exceed the 16.7\,ms frame period at 60\,fps several times over. YOLOv8n was marginally faster (2.26\,ms), but these times exclude post-processing, where NMS adds its cost (Table~\ref{tab:bench}). ResNet-22 was the slowest of the convolutional engines (4.95\,ms), despite producing the smallest file. RT-DETR-L averaged 10.53\,ms (95th percentile 10.85\,ms), four times YOLO26n, with an engine eight times larger. It fits within the 16.7\,ms frame period on its own, but would consume nearly two-thirds of it, against about 15\% for YOLO26n.
 
-Table~\ref{tab:pipeline} breaks down the camera node on the Orin, instrumented with scoped timers during a single run of about 108\,s, in which the grab loop processed 4{,}899 frames and fusion processed 775 LiDAR centroid sets, about 7 per second. This run used the YOLOv8n engine, so its post-processing includes NMS. Per frame, the grab loop spent 4.67\,ms (95th percentile 6.12\,ms) outside the ZED grab call. Detection took 2.16\,ms, of which 1.68\,ms was TensorRT execution, and rendering the debug image took a further 1.79\,ms. Decoding and NMS took only 0.14\,ms in the C++ implementation, far less than the 3.54\,ms measured in the CPU benchmark (Table~\ref{tab:bench}). Fusion is cheaper still: projection and association together averaged 0.07\,ms per centroid set, and the whole fusion path, including publishing, averaged 0.32\,ms (0.98\,ms at the 99th percentile). Taken together with the fusion pass on every frame, the node needed 4.99\,ms per frame (7.55\,ms at the 99th percentile). The camera branch therefore adds about 5\,ms of computation to the approximately 11\,ms LiDAR pipeline, well within the 100\,ms budget. Because the camera and LiDAR branches run concurrently, fusion only waits when the centroid set closest to an exposure has not yet reached the queue.
+Table~\ref{tab:pipeline} breaks down the camera node on the Orin, instrumented with scoped timers during a single run of about 100\,s with the YOLO26n engine, in which the grab loop processed 4{,}470 frames and fusion processed 752 LiDAR centroid sets, about 7.5 per second. Per frame, the grab loop spent 5.43\,ms (95th percentile 7.10\,ms) outside the ZED grab call. Detection took 2.25\,ms, of which 1.87\,ms was TensorRT execution, and rendering the debug image took a further 1.80\,ms. Decoding the NMS-free output took only 0.03\,ms, against 0.37\,ms in the CPU benchmark (Table~\ref{tab:bench}). Fusion is similarly cheap: projection and association together averaged 0.07\,ms per centroid set, and the whole fusion path, including publishing, averaged 0.34\,ms (1.16\,ms at the 99th percentile). Adding one fusion pass to every frame, the node needed about 5.8\,ms per frame. The camera branch therefore adds about 6\,ms of computation to the approximately 11\,ms LiDAR pipeline, well within the 100\,ms budget. Because the camera and LiDAR branches run concurrently, fusion only waits when the centroid set closest to an exposure has not yet reached the queue.
 
-In practice, the grab loop is not able to sustain the configured 60\,fps. The ZED grab call alone returned after a median of 16.1\,ms, about one frame period, and the remaining processing runs after it in the same thread. The mean loop period was therefore 22.0\,ms (median 20.7\,ms), an effective rate of 45\,fps. In 7.3\% of iterations the grab took about 32\,ms, which indicates a skipped frame. Detection is thus not the bottleneck: the frame rate is limited by the serial grab and by the 1.8\,ms debug image, which is needed only for visualisation.
+In practice, the grab loop is not able to sustain the configured 60\,fps. The ZED grab call alone returned after a median of 15.4\,ms, about one frame period, and the remaining processing runs after it in the same thread. The mean loop period was therefore 22.3\,ms (median 20.7\,ms), an effective rate of 45\,fps. In 8.9\% of iterations the grab took about 32\,ms, which indicates a skipped frame. Detection is thus not the bottleneck: the frame rate is limited by the serial grab and by the 1.8\,ms debug image, which is needed only for visualisation.
 
 \begin{table*}[!t]
-\caption{Detection accuracy on the pooled FSOCO European validation and test splits (2{,}509 images, 42{,}895 cones) for each detector as a TensorRT engine on the Orin. The best value in each column is in bold. Red values are placeholders.}
+\caption{Detection accuracy on the pooled FSOCO European validation and test splits (2{,}509 images, 42{,}895 cones) for each detector as a TensorRT engine on the Orin. The best value in each column is in bold.}
 \label{tab:detection}
 \centering
 \footnotesize
@@ -357,16 +353,16 @@ In practice, the grab loop is not able to sustain the configured 60\,fps. The ZE
 \cmidrule(lr){2-7} \cmidrule(lr){8-11}
 \textbf{Model} & \textbf{AP} & \textbf{AP$_{50}$} & \textbf{AP$_{75}$} & \textbf{AP$_{S}$} & \textbf{AP$_{M}$} & \textbf{AP$_{L}$} & \textbf{AR$_{100}$} & \textbf{AR$_{S}$} & \textbf{AR$_{M}$} & \textbf{AR$_{L}$} \\
 \midrule
-YOLO26n & \textbf{0.497} & \textbf{0.772} & \textbf{0.526} & \textbf{0.219} & 0.653 & 0.820 & \textbf{0.568} & \textbf{0.332} & \textbf{0.714} & \textbf{0.869} \\
-YOLOv8n & 0.492 & 0.754 & 0.522 & 0.197 & \textbf{0.658} & \textbf{0.839} & 0.525 & 0.259 & 0.698 & 0.864 \\
+YOLO26n & 0.497 & 0.772 & 0.526 & \textbf{0.219} & 0.653 & 0.820 & \textbf{0.568} & 0.332 & \textbf{0.714} & 0.869 \\
+YOLOv8n & 0.492 & 0.754 & 0.522 & 0.197 & \textbf{0.658} & 0.839 & 0.525 & 0.259 & 0.698 & 0.864 \\
 ResNet-22 & 0.392 & 0.728 & 0.383 & 0.163 & 0.555 & 0.714 & 0.505 & 0.271 & 0.651 & 0.801 \\
-RT-DETR-L & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} & \tbd{--} \\
+RT-DETR-L & \textbf{0.508} & \textbf{0.800} & \textbf{0.531} & 0.214 & 0.643 & \textbf{0.860} & 0.565 & \textbf{0.345} & 0.693 & \textbf{0.892} \\
 \bottomrule
 \end{tabular}
 \end{table*}
 
 \subsection{Detection comparison and the effect of NMS}
-Table~\ref{tab:bench} compares FSOCO-trained models on a labelled skidpad frame containing 34 cones (14 blue, 14 yellow and 6 orange), averaged over 100 runs of the CPU runtime. YOLO26n detected 30 cones and YOLOv8n 28, each with one false positive, and the small variants detected no additional cones. YOLO26n spent 0.37\,ms in post-processing against 3.54\,ms for YOLOv8n, a tenfold reduction on the CPU runtime with no loss in detections. In the deployed C++ node that advantage disappears: decoding and NMS for YOLOv8n took 0.14\,ms per frame (Table~\ref{tab:pipeline}), so the NMS-free head saves little time. The case for it is simpler, deterministic post-processing, together with YOLO26n's small-cone accuracy, rather than a large latency saving. A single frame is indicative only; dataset-level accuracy follows.
+Table~\ref{tab:bench} compares FSOCO-trained models on a labelled skidpad frame containing 34 cones (14 blue, 14 yellow and 6 orange), averaged over 100 runs of the CPU runtime. YOLO26n detected 30 cones and YOLOv8n 28, each with one false positive, and the small variants detected no additional cones. YOLO26n spent 0.37\,ms in post-processing against 3.54\,ms for YOLOv8n, a tenfold reduction on the CPU runtime with no loss in detections. In the deployed C++ node that advantage disappears: YOLO26n's decoding took 0.03\,ms per frame (Table~\ref{tab:pipeline}), against 0.14\,ms including NMS for YOLOv8n in an earlier run of the same node, so the NMS-free head saves only about 0.1\,ms. The case for it is simpler, deterministic post-processing, together with YOLO26n's small-cone accuracy, rather than a large latency saving. A single frame is indicative only; dataset-level accuracy follows.
 
 \subsection{Detection accuracy on FSOCO}
 \label{sec:accuracy}
@@ -399,7 +395,7 @@ AR$_{L}$ & AR for large (near) cones: $h \ge 48$\,px \\
 \end{tabular}
 \end{table}
 
-Relative to the exported ONNX models, compiling to TensorRT changed no metric by more than 0.005, so its speed-up carries no measurable accuracy cost. YOLO26n achieved the highest AP (0.497), narrowly ahead of YOLOv8n (0.492). Its advantage is concentrated in small, distant cones (AP$_{S}$ of 0.219 against 0.197 and AR$_{S}$ of 0.332 against 0.259), the range at which it should colour more LiDAR centroids, whereas YOLOv8n was marginally stronger on large cones (AP$_{L}$ of 0.839 against 0.820). ResNet-22 trailed both by about 0.1 in AP, mainly through localisation (AP$_{75}$ of 0.383 against 0.52) rather than AP$_{50}$ (0.728); since association uses a box grown by $m = 1.5$~\eqref{eq:margin}, AP$_{50}$ is the more relevant measure for fusion. \tbd{RT-DETR-L achieved an AP of --, against 0.497 for YOLO26n, [comparison to be completed].} The validation split was also used to select checkpoints, so these scores are slightly optimistic; on the test split alone, AP was 0.482, 0.476, 0.377 and \tbd{--} for YOLO26n, YOLOv8n, ResNet-22 and RT-DETR-L, with the same ranking.
+Relative to the exported ONNX models, compiling to TensorRT changed no metric by more than 0.005, so its speed-up carries no measurable accuracy cost. RT-DETR-L achieved the highest AP (0.508) and AP$_{50}$ (0.800), but YOLO26n came within 0.011 AP of it at a quarter of the inference time and kept the highest AP$_{S}$ (0.219 against 0.214); RT-DETR-L's margin lies mainly in large, nearby cones (AP$_{L}$ of 0.860 against 0.820), which are the easiest to colour. Among the nano models, YOLO26n was narrowly ahead of YOLOv8n (0.492), with its advantage concentrated in small, distant cones (AP$_{S}$ of 0.219 against 0.197 and AR$_{S}$ of 0.332 against 0.259), the range at which it should colour more LiDAR centroids, whereas YOLOv8n was marginally stronger on large cones (AP$_{L}$ of 0.839 against 0.820). ResNet-22 trailed both by about 0.1 in AP, mainly through localisation (AP$_{75}$ of 0.383 against 0.52) rather than AP$_{50}$ (0.728); since association uses a box grown by $m = 1.5$~\eqref{eq:margin}, AP$_{50}$ is the more relevant measure for fusion. The validation split was also used to select checkpoints, so these scores are slightly optimistic; on the test split alone, AP was 0.491, 0.482, 0.476 and 0.377 for RT-DETR-L, YOLO26n, YOLOv8n and ResNet-22, with the same ranking.
 
 \subsection{Fused output on track}
 Fig.~\ref{fig:motion_fusion} shows fused output from the M25 during a yaw manoeuvre. The separation between the centroids at the LiDAR stamp and after compensation is dominated by heading change over $\Delta t$. The compensated centroids fall on the detected cones, unmatched LiDAR returns remain unknown and residual extrinsic error appears as an offset on some matches.
@@ -478,12 +474,12 @@ The quantity that ultimately determines planning quality is the coloured map rat
 \label{sec:discussion}
 
 \subsection{Interpretation of results}
-The timing results support the gap stated in Section~\ref{sec:related}: whether a detector runs at frame rate on embedded hardware, rather than its benchmark mAP, is a critical selection criterion for FS perception. RT-DETR is NMS-free and competitive on general benchmarks~\cite{rtdetr}, yet its engine took \tbd{--}\,ms on the Orin against 2.6\,ms for YOLO26n\tbd{, too slow on its own for the 60\,fps camera}. Among the deployable models, YOLO26n offered the best balance: the highest AP and small-cone recall on FSOCO, at least as many detections as YOLOv8n on the benchmark frame and no data-dependent post-processing. This is consistent with the motivation for end-to-end detectors~\cite{yolov10}, but the latency benefit is small once NMS is implemented in C++ (0.14\,ms per frame), so the case for YOLO26n rests mainly on its small-cone accuracy and on the absence of a data-dependent step whose cost grows with the number of candidates.
+The timing results support the gap stated in Section~\ref{sec:related}: the inference cost on embedded hardware, rather than benchmark mAP, is a critical selection criterion for FS perception. RT-DETR-L is NMS-free and achieved the highest AP on FSOCO, yet its engine took 10.5\,ms on the Orin against 2.6\,ms for YOLO26n, for a gain of only 0.011 AP. Among the deployable models, YOLO26n offered the best balance: the highest small-cone AP, near-best overall accuracy at a quarter of RT-DETR-L's inference time, at least as many detections as YOLOv8n on the benchmark frame and no data-dependent post-processing. This is consistent with the motivation for end-to-end detectors~\cite{yolov10}, but the latency benefit is small once NMS is implemented in C++ (0.14\,ms per frame for YOLOv8n against 0.03\,ms for YOLO26n), so the case for YOLO26n rests mainly on its small-cone accuracy and on the absence of a data-dependent step whose cost grows with the number of candidates.
 
 The fusion design applies the PointPainting principle~\cite{vora2020} to cluster centroids, and the results support two decisions. Publishing unmatched centroids as unknown prefers a gap in colour to a gap in geometry, allowing cones outside the camera's view to be coloured on a later pass, and the camera cut-off can prevent unconfirmed LiDAR detections from entering the map without discarding their geometry prematurely. The principal limitation is the hand-measured extrinsic, which forces a generous association tolerance that in turn permits wrong-neighbour matches. The camera-only experiments reproduce, on MMS hardware, the range limitations of monocular and stereo perception reported in the FS literature~\cite{strobel2020,dhall2019}.
 
 \subsection{Limitations and sources of error}
-The reprojection error of the extrinsic, a false-positive rate relative to the LiDAR-only baseline and map-level colour counts have not yet been measured. The in-pipeline timing was recorded with YOLOv8n rather than the selected YOLO26n; from Table~\ref{tab:timing}, YOLO26n's engine is about 0.3\,ms slower and its decoding needs no NMS, so the per-frame total should change by well under a millisecond. The detection benchmark uses a single frame and all training used European data, so performance under Australian conditions is supported only qualitatively. Because colour is not part of the iSAM2 residual, a systematically wrong colour must be identified from the colour distribution in the map rather than from the optimisation cost.
+The reprojection error of the extrinsic, a false-positive rate relative to the LiDAR-only baseline and map-level colour counts have not yet been measured. The detection benchmark uses a single frame and all training used European data, so performance under Australian conditions is supported only qualitatively. Because colour is not part of the iSAM2 residual, a systematically wrong colour must be identified from the colour distribution in the map rather than from the optimisation cost.
 
 No MMS-specific fine-tuning was performed. The test area is small, so after one or two laps the retained frames repeat the same views: the review set grows with driving time while the number of distinct views does not, and fine-tuning on it would risk overfitting to a single venue. A random frame-level split would also place near-identical frames in both training and validation, so splits should be made by bag or by lap, and discarding frames with fewer than two detections before review removes the missed-cone frames that are most valuable to label.
 
@@ -492,7 +488,7 @@ No MMS-specific fine-tuning was performed. The test area is small, so after one 
 
 \emph{Automatic extrinsic calibration.} The single-pose method of Zhou, Li and Kaess~\cite{zhou2018} suits this sensor pair: one board pose supplies a plane and two independent line correspondences, constraining both rotation and translation. For a sparse LiDAR, the board should be placed close to the sensor, where edge returns are dense, and its orientation varied rather than its distance. The acceptance criterion should be the reprojection error of LiDAR centroids into detector boxes on held-out frames, which would separate calibration error from detection error.
 
-\emph{Decoupled grab loop.} The camera is configured for 60\,fps but delivered 45\,fps, because the blocking grab and the per-frame processing run in series in one thread. Moving the grab into its own thread with a one-frame buffer, and disabling the debug image during competition runs, would let the loop reach the camera rate, since processing takes less than a third of the frame period.
+\emph{Decoupled grab loop.} The camera is configured for 60\,fps but delivered 45\,fps, because the blocking grab and the per-frame processing run in series in one thread. Moving the grab into its own thread with a one-frame buffer, and disabling the debug image during competition runs, would let the loop reach the camera rate, since processing takes only about a third of the frame period.
 
 \emph{Higher LiDAR cluster rate.} Perception still releases a cloud only every ten HAP scans. Publishing clusters closer to the camera rate would reduce $\Delta t$ to within one camera frame period and reduce the residual ego-motion between cloud and image.
 
@@ -504,7 +500,7 @@ No MMS-specific fine-tuning was performed. The test area is small, so after one 
 \section{Conclusion}
 \label{sec:conclusion}
 
-This paper presented a camera--LiDAR colour fusion pipeline for the MMS M25/M26 driverless vehicles, implemented as ROS\,2 nodes on a Jetson Orin. A TensorRT detector in the camera process classifies cones in the left ZED image; LiDAR clustering supplies their positions; and a timestamp-keyed circular queue, motion compensation, pinhole projection and margin-based one-to-one association transfer colour onto those positions. SLAM votes a colour for each landmark and can require camera confirmation before a LiDAR cone enters the map. The pipeline therefore produces coloured landmarks. TensorRT reduced YOLO26n inference by approximately $26\times$, the camera node, including fusion, needed 5.0\,ms per frame, well within the 100\,ms budget, YOLO26n achieved the highest FSOCO AP and small-cone recall, and H.264 recording reduced camera logs by approximately $70\times$. The serial grab loop, rather than detection, limited the camera to 45\,fps.
+This paper presented a camera--LiDAR colour fusion pipeline for the MMS M25/M26 driverless vehicles, implemented as ROS\,2 nodes on a Jetson Orin. A TensorRT detector in the camera process classifies cones in the left ZED image; LiDAR clustering supplies their positions; and a timestamp-keyed circular queue, motion compensation, pinhole projection and margin-based one-to-one association transfer colour onto those positions. SLAM votes a colour for each landmark and can require camera confirmation before a LiDAR cone enters the map. The pipeline therefore produces coloured landmarks. TensorRT reduced YOLO26n inference by approximately $26\times$, the camera node, including fusion, needed 5.8\,ms per frame, well within the 100\,ms budget, YOLO26n came within 0.011 FSOCO AP of RT-DETR-L at a quarter of its inference time, and H.264 recording reduced camera logs by approximately $70\times$. The serial grab loop, rather than detection, limited the camera to 45\,fps.
 
 The work also establishes clear negative results for camera-only ranging: ZED stereo depth is too dispersed at competition distances, and ground-plane projection is only usable at short range, so LiDAR must remain the source of position. The next steps are single-pose automatic extrinsic calibration, a decoupled grab loop to reach the full camera rate, a higher LiDAR cluster rate, MMS-specific training data and a hardware-triggered wide-baseline camera pair. Together, these results provide the coloured map on which colour-aware path planning can be built.
 
