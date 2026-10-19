@@ -233,8 +233,17 @@ Intrinsics, including radial--tangential distortion, were obtained with Zhang's 
 \subsection{Recording and replay}
 Uncompressed images amount to approximately 15\,GB/min at 720p and 60\,fps, which saturates storage and competes with the detector for memory bandwidth. Two H.264~\cite{h264} paths were therefore implemented: the ZED SDK records a Stereolabs Video (SVO) file with its hardware encoder during the grab, outside DDS, and the images are published as \texttt{CompressedVideo} through the Foxglove image transport, so MCAP bags and Foxglove clients receive video rather than raw frames. Foxglove requires every packet to be independently decodable, so the group-of-pictures length is one, with a 20\,Mbit/s target, trading some compression for random seeking. A conversion script replays an SVO through the camera node while recording the live topics, converting a training clip into a bag with the same topics as a track session.
 
+% End the column so Fig. 4 sits directly above Section V-E at the top of the next column.
+\newpage
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{./resources/homography.pdf}
+\caption{Side view of monocular ground-plane ranging. The ray through $v_b$ meets the ground at optical depth $Z$~\eqref{eq:ground} (blue). Scaling to $Z_H=f_y H/h_{\mathrm{box}}$~\eqref{eq:pinhole-range} moves along the same ray (red); only the resulting $(x,y)$ are published as a ground-plane position.}
+\label{fig:homography}
+\end{figure}
+
 \subsection{Camera-only ranging}
-A ground-plane projection was also implemented in the camera node to recover cone positions from detections alone (Fig.~\ref{fig:homography}). From the pinhole model, a base pixel $(u, v_b)$ defines a ray through
+A ground-plane projection in the camera node also recovers cone positions from detections alone (Fig.~\ref{fig:homography}). From the pinhole model, a base pixel $(u, v_b)$ defines a ray through
 \begin{equation}
 \frac{X}{Z} = x_n = \frac{u-c_x}{f_x}, \qquad \frac{Y}{Z} = y_n = \frac{v_b-c_y}{f_y}.
 \label{eq:pinhole-ray}
@@ -253,18 +262,11 @@ by scaling the ground intersection along the same ray to depth $Z_H$; only the r
 
 As a second camera-only baseline, the ZED depth cloud was cropped to each bounding box and filtered by hue and saturation around the predicted cone colour, producing a camera-side cluster to compare against the LiDAR centroid. Both methods are evaluated in Section~\ref{sec:results}.
 
-\begin{figure}[!t]
-\centering
-\includegraphics[width=\columnwidth]{./resources/homography.pdf}
-\caption{Side view of monocular ground-plane ranging. The ray through $v_b$ meets the ground at optical depth $Z$~\eqref{eq:ground} (blue). Scaling to $Z_H=f_y H/h_{\mathrm{box}}$~\eqref{eq:pinhole-range} moves along the same ray (red); only the resulting $(x,y)$ are published as a ground-plane position.}
-\label{fig:homography}
-\end{figure}
-
 \section{Results}
 \label{sec:results}
 
 \begin{table}[!t]
-\caption{Detector inference time on the Jetson Orin over 2{,}509 FSOCO images (ms), and model file size (MB). ONNX rows ran on the CPU except $^{\ast}$, which used the ONNX Runtime GPU provider. RT-DETR-L was evaluated only as a TensorRT engine.}
+\caption{Detector inference time on the Jetson Orin over 2{,}509 FSOCO images (ms), and model file size (MB). ONNX rows ran on the CPU. RT-DETR-L was evaluated only as a TensorRT engine.}
 \label{tab:timing}
 \centering
 \footnotesize
@@ -277,7 +279,7 @@ As a second camera-only baseline, the ZED depth cloud was cropped to each boundi
 \midrule
 YOLO26n & 66.6 & 128.0 & 9.3 & 2.59 & 2.62 & 8.0 & $25.7\times$ \\
 YOLOv8n & 64.1 & 105.6 & 11.7 & 2.26 & 2.63 & 8.4 & $28.4\times$ \\
-ResNet-22$^{\ast}$ & 255.9 & 314.8 & 11.6 & 4.95 & 6.45 & 6.8 & $51.7\times$ \\
+ResNet-22 & 255.9 & 314.8 & 11.6 & 4.95 & 6.45 & 6.8 & $51.7\times$ \\
 RT-DETR-L & -- & -- & -- & 10.53 & 10.85 & 64.5 & -- \\
 \bottomrule
 \end{tabular}
@@ -300,6 +302,9 @@ YOLO26s & 30 & 2 & 4 & 0.88 & 52.7 & 0.40 \\
 \bottomrule
 \end{tabular}
 \end{table}
+
+\subsection{Detector and pipeline latency}
+Table~\ref{tab:timing} reports inference time on the Orin over the 2{,}509 FSOCO images used for the accuracy evaluation in Section~\ref{sec:accuracy}. YOLO26n averaged 66.6\,ms (95th percentile 128.0\,ms) on the ONNX CPU runtime and 2.59\,ms (2.62\,ms) as a TensorRT engine, a reduction of approximately $26\times$ that also removed almost all run-to-run variation. Without TensorRT, the detector alone would exceed the 16.7\,ms frame period at 60\,fps several times over. YOLOv8n was marginally faster (2.26\,ms), but these times exclude post-processing, where NMS adds its cost (Table~\ref{tab:bench}). ResNet-22 was the slowest of the convolutional engines (4.95\,ms), despite producing the smallest file. RT-DETR-L averaged 10.53\,ms (95th percentile 10.85\,ms), four times YOLO26n, with an engine eight times larger. It fits within the 16.7\,ms frame period on its own, but would consume nearly two-thirds of it, against about 15\% for YOLO26n.
 
 \begin{table}[!t]
 \caption{Per-stage processing time in the camera node on the Jetson Orin (ms), with the grab loop and fusion running together. The grab loop ran the YOLO26n TensorRT engine over 4{,}470 frames; the debug image was rendered for 4{,}045 of them. Fusion stages are per LiDAR centroid set (752 sets).}
@@ -333,9 +338,6 @@ Fusion & 0.34 & 0.68 & 1.16 \\
 \bottomrule
 \end{tabular}
 \end{table}
-
-\subsection{Detector and pipeline latency}
-Table~\ref{tab:timing} reports inference time on the Orin over the 2{,}509 FSOCO images used for the accuracy evaluation in Section~\ref{sec:accuracy}. YOLO26n averaged 66.6\,ms (95th percentile 128.0\,ms) on the ONNX CPU runtime and 2.59\,ms (2.62\,ms) as a TensorRT engine, a reduction of approximately $26\times$ that also removed almost all run-to-run variation. Without TensorRT, the detector alone would exceed the 16.7\,ms frame period at 60\,fps several times over. YOLOv8n was marginally faster (2.26\,ms), but these times exclude post-processing, where NMS adds its cost (Table~\ref{tab:bench}). ResNet-22 was the slowest of the convolutional engines (4.95\,ms), despite producing the smallest file. RT-DETR-L averaged 10.53\,ms (95th percentile 10.85\,ms), four times YOLO26n, with an engine eight times larger. It fits within the 16.7\,ms frame period on its own, but would consume nearly two-thirds of it, against about 15\% for YOLO26n.
 
 Table~\ref{tab:pipeline} breaks down the camera node on the Orin, instrumented with scoped timers during a single run of about 100\,s with the YOLO26n engine, in which the grab loop processed 4{,}470 frames and fusion processed 752 LiDAR centroid sets, about 7.5 per second. Per frame, the grab loop spent 5.43\,ms (95th percentile 7.10\,ms) outside the ZED grab call. Detection took 2.25\,ms, of which 1.87\,ms was TensorRT execution, and rendering the debug image took a further 1.80\,ms. Decoding the NMS-free output took only 0.03\,ms, against 0.37\,ms in the CPU benchmark (Table~\ref{tab:bench}). Fusion is similarly cheap: projection and association together averaged 0.07\,ms per centroid set, and the whole fusion path, including publishing, averaged 0.34\,ms (1.16\,ms at the 99th percentile). Adding one fusion pass to every frame, the node needed about 5.8\,ms per frame. The camera branch therefore adds about 6\,ms of computation to the approximately 11\,ms LiDAR pipeline, well within the 100\,ms budget. Because the camera and LiDAR branches run concurrently, fusion only waits when the centroid set closest to an exposure has not yet reached the queue.
 
@@ -395,7 +397,7 @@ AR$_{L}$ & AR for large (near) cones: $h \ge 48$\,px \\
 \end{tabular}
 \end{table}
 
-Relative to the exported ONNX models, compiling to TensorRT changed no metric by more than 0.005, so its speed-up carries no measurable accuracy cost. RT-DETR-L achieved the highest AP (0.508) and AP$_{50}$ (0.800), but YOLO26n came within 0.011 AP of it at a quarter of the inference time and kept the highest AP$_{S}$ (0.219 against 0.214); RT-DETR-L's margin lies mainly in large, nearby cones (AP$_{L}$ of 0.860 against 0.820), which are the easiest to colour. Among the nano models, YOLO26n was narrowly ahead of YOLOv8n (0.492), with its advantage concentrated in small, distant cones (AP$_{S}$ of 0.219 against 0.197 and AR$_{S}$ of 0.332 against 0.259), the range at which it should colour more LiDAR centroids, whereas YOLOv8n was marginally stronger on large cones (AP$_{L}$ of 0.839 against 0.820). ResNet-22 trailed both by about 0.1 in AP, mainly through localisation (AP$_{75}$ of 0.383 against 0.52) rather than AP$_{50}$ (0.728); since association uses a box grown by $m = 1.5$~\eqref{eq:margin}, AP$_{50}$ is the more relevant measure for fusion. The validation split was also used to select checkpoints, so these scores are slightly optimistic; on the test split alone, AP was 0.491, 0.482, 0.476 and 0.377 for RT-DETR-L, YOLO26n, YOLOv8n and ResNet-22, with the same ranking.
+Relative to the exported ONNX models, compiling to TensorRT changed no metric by more than 0.005, so its speed-up carries no measurable accuracy cost. RT-DETR-L achieved the highest AP (0.508) and AP$_{50}$ (0.800), but YOLO26n came within 0.011 AP of it at a quarter of the inference time and kept the highest AP$_{S}$ (0.219 against 0.214); RT-DETR-L's margin lies mainly in large, nearby cones (AP$_{L}$ of 0.860 against 0.820), which are the easiest to colour. Among the nano models, YOLO26n was narrowly ahead of YOLOv8n (0.492), with its advantage concentrated in small, distant cones (AP$_{S}$ of 0.219 against 0.197 and AR$_{S}$ of 0.332 against 0.259), the range at which it should colour more LiDAR centroids, whereas YOLOv8n was marginally stronger on large cones (AP$_{L}$ of 0.839 against 0.820). ResNet-22 trailed both by about 0.1 in AP, mainly through localisation (AP$_{75}$ of 0.383 against 0.52) rather than AP$_{50}$ (0.728); since association uses a box grown by $m = 1.5$~\eqref{eq:margin}, AP$_{50}$ is the more relevant measure for fusion. The validation split was also used to select checkpoints, so these scores are slightly optimistic; on the test split alone, AP was 0.491, 0.482, 0.476 and 0.377 for RT-DETR-L, YOLO26n, YOLOv8n and ResNet-22.
 
 \subsection{Fused output on track}
 Fig.~\ref{fig:motion_fusion} shows fused output from the M25 during a yaw manoeuvre. The separation between the centroids at the LiDAR stamp and after compensation is dominated by heading change over $\Delta t$. The compensated centroids fall on the detected cones, unmatched LiDAR returns remain unknown and residual extrinsic error appears as an offset on some matches.
@@ -407,7 +409,7 @@ Fig.~\ref{fig:motion_fusion} shows fused output from the M25 during a yaw manoeu
 \label{fig:motion_fusion}
 \end{figure}
 
-Inspection of the recorded runs identified four failure modes. (i) A centroid projects outside the image, because the HAP's field of view is wider than the camera's (Fig.~\ref{fig:fov_compare}) or because crests and pitch move cones out vertically; these remain unknown until seen again. (ii) A centroid matches no box, which may result from a LiDAR false positive or a missed camera detection; the camera cut-off keeps either out of the map until confirmed. (iii) A centroid takes a neighbouring box, through the tolerance in~\eqref{eq:margin} or rotational extrinsic error. (iv) A centroid set from an earlier instant slides relative to its box during yaw, which the synchronisation diagnostic separates from calibration error by the magnitude of $\Delta t$. Mode (iii) matters only if systematic: occasional wrong matches are outvoted in the colour history, but a repeated mismatch locks a blue cone onto the yellow side and invents a boundary that does not exist.
+Inspection of the recorded runs identified four failure modes. (i) A centroid projects outside the image, because the HAP's field of view is wider than the camera's (Fig.~\ref{fig:fov_compare}) or because crests and pitch move cones out vertically; these remain unknown until seen again. (ii) A centroid matches no box, which may result from a LiDAR false positive or a missed camera detection; the camera cut-off keeps either out of the map until confirmed. (iii) A centroid takes a neighbouring box, through the tolerance in~\eqref{eq:margin} or rotational extrinsic error. (iv) A centroid set from an earlier instant slides relative to its box during yaw, which the synchronisation diagnostic separates from calibration error by the magnitude of $\Delta t$. Mode (iii) matters only if systematic: occasional wrong matches are outvoted in the colour history, but a repeated mismatch locks a blue cone onto the yellow side and invents a false boundary.
 
 \begin{figure}[!t]
 \centering
@@ -422,7 +424,7 @@ Inspection of the recorded runs identified four failure modes. (i) A centroid pr
 \begin{figure}[!t]
 \centering
 \includegraphics[width=0.72\columnwidth]{./resources/ground_plane_projection.png}
-\caption{Ground-plane projection in the vehicle frame; the arrow is the vehicle heading. Coloured markers are the projected cones and grey markers are the LiDAR centroids. Nearby projections lie beside the corresponding LiDAR cones. Further cones are no longer distinguished, so the distant cones through the turn are all placed along the 25--30\,m range and the resulting map does not follow the track.}
+\caption{Ground-plane projection in the vehicle frame; the arrow is the vehicle heading. Coloured markers are the projected cones and grey markers are the LiDAR centroids. Nearby projections lie beside the corresponding LiDAR cones. Further cones are no longer distinguished, so the distant cones through the turn all fall along the 25--30\,m range and the map does not follow the track.}
 \label{fig:projection}
 \end{figure}
 
@@ -466,7 +468,7 @@ The quantity that ultimately determines planning quality is the coloured map rat
 \includegraphics[width=\linewidth]{./resources/No_Camera_Cutoff.png}
 \centerline{\footnotesize (b) Camera cut-off disabled}
 \end{minipage}
-\caption{SLAM map colour with and without the camera cut-off. Coloured cones carry a voted camera class; colourless cones are LiDAR geometry without a confirmed colour. With the cut-off on, promotion into the map requires a valid camera colour; with it off, every observation is retained regardless of colour.}
+\caption{SLAM map colour with and without the camera cut-off. Coloured cones carry a voted camera class; colourless cones are LiDAR geometry without a confirmed colour. With the cut-off on, promotion into the map requires a valid camera colour; with it off, it does not.}
 \label{fig:camera_cutoff}
 \end{figure}
 
@@ -476,12 +478,12 @@ The quantity that ultimately determines planning quality is the coloured map rat
 \subsection{Interpretation of results}
 The timing results support the gap stated in Section~\ref{sec:related}: the inference cost on embedded hardware, rather than benchmark mAP, is a critical selection criterion for FS perception. RT-DETR-L is NMS-free and achieved the highest AP on FSOCO, yet its engine took 10.5\,ms on the Orin against 2.6\,ms for YOLO26n, for a gain of only 0.011 AP. Among the deployable models, YOLO26n offered the best balance: the highest small-cone AP, near-best overall accuracy at a quarter of RT-DETR-L's inference time, at least as many detections as YOLOv8n on the benchmark frame and no data-dependent post-processing. This is consistent with the motivation for end-to-end detectors~\cite{yolov10}, but the latency benefit is small once NMS is implemented in C++ (0.14\,ms per frame for YOLOv8n against 0.03\,ms for YOLO26n), so the case for YOLO26n rests mainly on its small-cone accuracy and on the absence of a data-dependent step whose cost grows with the number of candidates.
 
-The fusion design applies the PointPainting principle~\cite{vora2020} to cluster centroids, and the results support two decisions. Publishing unmatched centroids as unknown prefers a gap in colour to a gap in geometry, allowing cones outside the camera's view to be coloured on a later pass, and the camera cut-off can prevent unconfirmed LiDAR detections from entering the map without discarding their geometry prematurely. The principal limitation is the hand-measured extrinsic, which forces a generous association tolerance that in turn permits wrong-neighbour matches. The camera-only experiments reproduce, on MMS hardware, the range limitations of monocular and stereo perception reported in the FS literature~\cite{strobel2020,dhall2019}.
+The fusion design applies the PointPainting principle~\cite{vora2020} to cluster centroids, and the results support two decisions. Publishing unmatched centroids as unknown prefers a gap in colour to a gap in geometry, allowing cones outside the camera's view to be coloured on a later pass, and the camera cut-off can prevent unconfirmed LiDAR detections from entering the map without discarding their geometry prematurely. The principal limitation is the hand-measured extrinsic, which forces a generous association tolerance that in turn permits wrong-neighbour matches. The camera-only experiments reproduce, on MMS hardware, the monocular and stereo range limits reported in FS~\cite{strobel2020,dhall2019}.
 
 \subsection{Limitations and sources of error}
 The reprojection error of the extrinsic, a false-positive rate relative to the LiDAR-only baseline and map-level colour counts have not yet been measured. The detection benchmark uses a single frame and all training used European data, so performance under Australian conditions is supported only qualitatively. Because colour is not part of the iSAM2 residual, a systematically wrong colour must be identified from the colour distribution in the map rather than from the optimisation cost.
 
-No MMS-specific fine-tuning was performed. The test area is small, so after one or two laps the retained frames repeat the same views: the review set grows with driving time while the number of distinct views does not, and fine-tuning on it would risk overfitting to a single venue. A random frame-level split would also place near-identical frames in both training and validation, so splits should be made by bag or by lap, and discarding frames with fewer than two detections before review removes the missed-cone frames that are most valuable to label.
+No MMS-specific fine-tuning was performed. The test area is small, so after one or two laps the retained frames repeat the same views: the review set grows with driving time while the number of distinct views does not, and fine-tuning on it would risk overfitting to a single venue. A random frame-level split would also place near-identical frames in both training and validation, so splits should be made by bag or by lap, and discarding frames with fewer than two detections before review removes the missed-cone frames most worth labelling.
 
 \subsection{Future improvements}
 \emph{Wide-baseline monocular pair.} By~\eqref{eq:stereo}, depth uncertainty scales as $1/B$, so two monocular cameras mounted several times further apart than the ZED would reduce depth error by the same factor. A previous MMS camera node used two Basler ace cameras~\cite{basler} with a software trigger, locating each cone in the right image by template matching; their hardware trigger input would expose both sensors from a single electrical edge and remove triggering jitter. Any camera range admitted to SLAM would require a range-dependent covariance consistent with~\eqref{eq:stereo}.
@@ -502,7 +504,7 @@ No MMS-specific fine-tuning was performed. The test area is small, so after one 
 
 This paper presented a camera--LiDAR colour fusion pipeline for the MMS M25/M26 driverless vehicles, implemented as ROS\,2 nodes on a Jetson Orin. A TensorRT detector in the camera process classifies cones in the left ZED image; LiDAR clustering supplies their positions; and a timestamp-keyed circular queue, motion compensation, pinhole projection and margin-based one-to-one association transfer colour onto those positions. SLAM votes a colour for each landmark and can require camera confirmation before a LiDAR cone enters the map. The pipeline therefore produces coloured landmarks. TensorRT reduced YOLO26n inference by approximately $26\times$, the camera node, including fusion, needed 5.8\,ms per frame, well within the 100\,ms budget, YOLO26n came within 0.011 FSOCO AP of RT-DETR-L at a quarter of its inference time, and H.264 recording reduced camera logs by approximately $70\times$. The serial grab loop, rather than detection, limited the camera to 45\,fps.
 
-The work also establishes clear negative results for camera-only ranging: ZED stereo depth is too dispersed at competition distances, and ground-plane projection is only usable at short range, so LiDAR must remain the source of position. The next steps are single-pose automatic extrinsic calibration, a decoupled grab loop to reach the full camera rate, a higher LiDAR cluster rate, MMS-specific training data and a hardware-triggered wide-baseline camera pair. Together, these results provide the coloured map on which colour-aware path planning can be built.
+The work also establishes clear negative results for camera-only ranging: ZED stereo depth is too dispersed at competition distances, and ground-plane projection is only usable at short range, so LiDAR must remain the source of position. The next steps are single-pose automatic extrinsic calibration, a decoupled grab loop to reach the full camera rate, a higher LiDAR cluster rate, MMS-specific training data and a hardware-triggered wide-baseline camera pair. These results provide the coloured map that colour-aware path planning needs.
 
 \section*{Acknowledgment}
 We would like to thank Dr Binh Nguyen and Associate Professor Thanh Thi Nguyen for their supervision and the Monash Motorsport Autonomous Systems team for integration support with both last and this year's car, M25 and M26, respectively. Generative AI was used to assist with drafting and structuring this paper.
